@@ -1,0 +1,9 @@
+{
+  "name": "site-diary",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/model.test.mjs",
+    "e2e": "node tests/e2e.mjs"
+  }
+}
