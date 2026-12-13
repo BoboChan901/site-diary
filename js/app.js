@@ -2,6 +2,8 @@ import { db } from './db.js';
 import * as M from './model.js';
 import * as S from './services.js';
 import { buildLogPdf } from './pdf.js';
+import { buildLogDocx } from './docx.js';
+import { compressPhoto } from './photo.js';
 import * as B from './boq.js';
 import { h, toast, modal, confirmBox, promptBox, signaturePad, shareOrDownload, pickFile, statusChip } from './ui.js';
 
@@ -144,9 +146,15 @@ async function doImport() {
       r.added && `新增 ${r.added} 筆日誌版本`,
       r.reviewsApplied && `套用 ${r.reviewsApplied} 筆審核結果`,
       r.same && `${r.same} 筆與本機相同，略過`,
+      r.photos && `收到 ${r.photos} 張照片`,
+    ].filter(Boolean);
+    const warns = [
+      r.missingDates?.length && `還沒收到 ${r.missingDates.length} 天的日誌（${r.missingDates.slice(0, 5).join('、')}${r.missingDates.length > 5 ? '…' : ''}），請廠商按「傳給監造」→「全部重傳」。`,
+      r.missingPhotos && `有 ${r.missingPhotos} 張照片沒收到，請廠商按「傳給監造」→「全部重傳」。`,
     ].filter(Boolean);
     await modal('匯入完成', h('div', {},
       lines.map((l) => h('p', {}, l)),
+      warns.map((l) => h('p', { class: 'warn small' }, l)),
       r.conflicts.length ? [h('p', { class: 'error' }, `有 ${r.conflicts.length} 筆未匯入：`), h('ul', {}, r.conflicts.map((x) => h('li', { class: 'small' }, x)))] : null),
     [{ label: '好', value: true, class: 'btn-primary' }]);
     render();
@@ -169,7 +177,7 @@ async function viewSettings() {
     h('section', { class: 'card' },
       h('h2', {}, '備份'),
       h('p', { class: 'small' }, `上次備份：${lastBackup ? new Date(lastBackup).toLocaleString('zh-TW') : '從未備份'}`),
-      h('p', { class: 'small muted' }, '備份檔包含這支手機上的所有案件與日誌。請存到雲端硬碟或電腦，不要只存在手機上。'),
+      h('p', { class: 'small muted' }, '備份檔包含這支手機上的所有案件、日誌與照片。請存到雲端硬碟或電腦，不要只存在手機上。照片多時檔案會很大。'),
       h('div', { class: 'row gap' },
         h('button', { class: 'btn btn-primary', onclick: async () => {
           const { blob, name: fn } = await S.exportBackup();
@@ -183,7 +191,7 @@ async function viewSettings() {
           if (t !== '還原') { toast('已取消'); return; }
           try {
             const r = await S.restoreBackup(f);
-            toast(`已還原：${r.cases} 個案件、${r.versions} 筆日誌版本`);
+            toast(`已還原：${r.cases} 個案件、${r.versions} 筆日誌版本、${r.photos} 張照片`);
             render();
           } catch (e) { toast(e.message, 'error'); }
         } }, '從備份還原'))),
@@ -352,8 +360,8 @@ async function viewCaseEdit(id) {
       : '鎖定後格式與開工日期不能再改。設定包產生後請用 LINE 傳給廠商。', '鎖定並產生');
     if (!ok) return;
     await S.lockAndBumpSettings(c);
-    const { blob, name } = await S.exportExchange(c);
-    await shareOrDownload(blob, name);
+    const ex = await S.exportExchange(c);
+    if ((await shareOrDownload(ex.blob, ex.name)) !== 'cancelled') await ex.commit();
     toast('設定包已產生');
     go(`#/case/${c.id}`);
   } }, locked ? '升版並產生設定包' : '鎖定並產生設定包');
@@ -625,6 +633,34 @@ async function viewChange(id) {
 }
 
 // ---------- 案件首頁（每日清單） ----------
+// 傳交換檔：預設只傳上次之後新增或有變動的；可選全部重傳
+async function sendExchange(c) {
+  const isSup = c.role === 'supervisor';
+  const last = await S.lastSent(c.id);
+  const inc = await S.exportExchange(c);
+  const mb = (n) => (n / 1048576).toFixed(1);
+  const what = isSup ? '審核結果' : '日誌版本';
+  const choice = await modal(isSup ? '傳給廠商' : '傳給監造', h('div', {},
+    h('p', { class: 'small' }, `上次傳出：${last?.at ? new Date(last.at).toLocaleString('zh-TW', { hour12: false }) : '從未'}`),
+    h('p', {}, `新增或有變動：${inc.count} 筆${what}${inc.photoCount ? `、${inc.photoCount} 張照片` : ''}（約 ${mb(inc.size)} MB）`),
+    isSup ? h('p', { class: 'small muted' }, '一定會附上最新的案件設定。') : null,
+    h('p', { class: 'small muted' }, '對方說漏收或檔案遺失時，再用「全部重傳」。')), [
+    { label: '取消', value: null },
+    { label: '全部重傳', value: 'full' },
+    { label: '只傳新增的', value: 'inc', class: 'btn-primary' },
+  ]);
+  if (!choice) return;
+  if (choice === 'inc' && !inc.count && !isSup) { toast('沒有新的日誌要傳；對方漏收請用「全部重傳」', 'error'); return; }
+  try {
+    const ex = choice === 'full' ? await S.exportExchange(c, { full: true }) : inc;
+    if (!isSup && !ex.count) { toast('還沒有送出的日誌', 'error'); return; }
+    const r = await shareOrDownload(ex.blob, ex.name);
+    if (r === 'cancelled') return;
+    await ex.commit();
+    toast(`已產生（${ex.count} 筆${what}${ex.photoCount ? `、${ex.photoCount} 張照片` : ''}）`);
+  } catch (e) { toast(e.message, 'error'); }
+}
+
 async function viewCase(id) {
   const c = await guardCase(id);
   const vs = await S.versionsOf(c.id);
@@ -667,20 +703,13 @@ async function viewCase(id) {
         h('a', { class: 'btn', href: `#/case/${c.id}/edit` }, '案件設定'),
         h('button', { class: 'btn btn-primary', onclick: async () => {
           if (!c.lockedAt) { toast('請先在案件設定鎖定', 'error'); return; }
-          const { blob, name, count } = await S.exportExchange(c);
-          await shareOrDownload(blob, name);
-          toast(`已產生（含設定與 ${count} 筆審核結果）`);
+          await sendExchange(c);
         } }, '傳給廠商（設定＋審核結果）'),
         pendingStops.length ? h('button', { class: 'btn', onclick: () => batchStops(c, pendingStops) }, `批次審核停工（${pendingStops.length}）`) : null,
       ] : [
         h('button', { class: 'btn btn-primary', onclick: () => go(`#/case/${c.id}/day/${today}`) }, '填寫今天'),
         h('a', { class: 'btn', href: `#/case/${c.id}/stop` }, '停工登記'),
-        h('button', { class: 'btn', onclick: async () => {
-          const { blob, name, count } = await S.exportExchange(c);
-          if (!count) { toast('還沒有送出的日誌', 'error'); return; }
-          await shareOrDownload(blob, name);
-          toast(`已產生（${count} 筆送出版本）`);
-        } }, '傳給監造'),
+        h('button', { class: 'btn', onclick: () => sendExchange(c) }, '傳給監造'),
       ],
       h('button', { class: 'btn', onclick: doImport }, '匯入檔案'),
       h('a', { class: 'btn', href: `#/case/${c.id}/changes` }, '變更紀錄')),
@@ -973,12 +1002,13 @@ async function dayEditor(c, all, date, latest) {
     W(h('section', { class: 'card' }, h('h2', {}, '七、通知協力廠商'), bind(data, 'notifySubs', { tag: 'textarea', rows: 2 }))),
     h('section', { class: 'card' }, h('h2', {}, '八、重要事項'), bind(data, 'important', { tag: 'textarea', rows: 3 })),
     h('section', { class: 'card' }, h('h2', {}, '附頁：明日預定'), bind(data, 'tomorrow', { tag: 'textarea', rows: 3 })),
+    h('section', { class: 'card' }, h('h2', {}, '附頁：施工照片'), photoEditor(c, date, data, changed)),
     h('div', { class: 'row gap sticky-actions' },
       h('button', { class: 'btn', onclick: async () => {
         if (!(await save(true))) return;
         const fresh = await S.versionsOf(c.id);
         const cur = fresh.filter((x) => x.date === date).sort((a, b) => b.version - a.version)[0];
-        await exportPdf(c, fresh, cur);
+        await exportDoc(c, fresh, cur, 'pdf');
       } }, 'PDF 預覽'),
       h('button', { class: 'btn', onclick: () => save(false) }, '儲存'),
       submitBtn));
@@ -1040,8 +1070,12 @@ async function dayViewer(c, all, date, v, ofDay) {
       h('section', { class: 'card' }, h('h2', {}, '五、職業安全衛生'),
         h('p', { class: 'small' }, `勤前教育：${d.safety.briefing}｜新進勞工保險及教育訓練：${d.safety.newWorker}｜個人防護具：${d.safety.ppe}`),
         d.safety.other ? h('p', { class: 'small pre' }, d.safety.other) : null, sectionResult(v, 's5')),
-      [['s6', '六、取樣試驗', d.sampling], ['s7', '七、通知協力廠商', d.notifySubs], ['s8', '八、重要事項', d.important], ['att', '附頁：明日預定', d.tomorrow]]
+      [['s6', '六、取樣試驗', d.sampling], ['s7', '七、通知協力廠商', d.notifySubs], ['s8', '八、重要事項', d.important]]
         .map(([k, label, text]) => h('section', { class: 'card' }, h('h2', {}, label), h('p', { class: 'pre' }, text || '—'), sectionResult(v, k))),
+      h('section', { class: 'card' }, h('h2', {}, '附頁'),
+        h('h3', {}, '明日預定'), h('p', { class: 'pre' }, d.tomorrow || '—'),
+        h('h3', {}, `施工照片（${(d.photos || []).length} 張）`), await photoGallery(d.photos || [], date),
+        sectionResult(v, 'att')),
     ],
     v.signature ? h('section', { class: 'card' }, h('h2', {}, '工地主任簽名'),
       h('img', { class: 'sig', src: v.signature.image, alt: '簽名' }),
@@ -1052,14 +1086,17 @@ async function dayViewer(c, all, date, v, ofDay) {
       h('div', { class: 'small muted' }, `${v.review.signature.signer}｜${new Date(v.review.reviewedAt).toLocaleString('zh-TW', { hour12: false })}`)) : null,
     reviewForm,
     h('div', { class: 'row gap sticky-actions' },
-      h('button', { class: 'btn btn-primary', onclick: () => exportPdf(c, all, v) }, '輸出 PDF')),
+      h('button', { class: 'btn', onclick: () => exportDoc(c, all, v, 'docx') }, '輸出 Word'),
+      h('button', { class: 'btn btn-primary', onclick: () => exportDoc(c, all, v, 'pdf') }, '輸出 PDF')),
     c.role === 'vendor' && v.status === 'submitted' ? h('div', { class: 'info small' }, '已送出鎖定，等待監造審核。記得按案件頁的「傳給監造」。') : null);
 }
 
-async function exportPdf(c, all, v) {
-  const choice = await modal('輸出 PDF', h('div', {},
-    h('p', { class: 'small' }, v.status === 'approved' ? '已同意，檔名標「定稿」。' : '尚未同意，會加「草稿」浮水印。'),
-    h('p', { class: 'small muted' }, '第一次輸出需要連網下載字型（約 7MB），之後離線也能用。')), [
+async function exportDoc(c, all, v, kind) {
+  const isPdf = kind === 'pdf';
+  const choice = await modal(isPdf ? '輸出 PDF' : '輸出 Word', h('div', {},
+    h('p', { class: 'small' }, v.status === 'approved' ? '已同意，檔名標「定稿」。' : `尚未同意，會加「草稿」${isPdf ? '浮水印' : '字樣'}。`),
+    isPdf ? h('p', { class: 'small muted' }, '第一次輸出需要連網下載字型（約 7MB），之後離線也能用。')
+      : h('p', { class: 'small muted' }, 'Word 檔僅供編輯參考，正式紀錄以 PDF 為準。字型為微軟正黑體，用手機開啟時可能以其他字型顯示。')), [
     { label: '取消', value: null },
     { label: '只有官方格式', value: 'official' },
     { label: '含附頁', value: 'full', class: 'btn-primary' },
@@ -1067,12 +1104,106 @@ async function exportPdf(c, all, v) {
   if (!choice) return;
   try {
     toast('產生中…');
-    const { bytes, name } = await buildLogPdf(c, all, v, { withAttachment: choice === 'full' });
-    await shareOrDownload(new Blob([bytes], { type: 'application/pdf' }), name);
+    const withAttachment = choice === 'full';
+    const photos = withAttachment ? await S.getPhotos((v.data.photos || []).map((p) => p.id)) : new Map();
+    const { bytes, name } = await (isPdf ? buildLogPdf : buildLogDocx)(c, all, v, { withAttachment, photos });
+    const type = isPdf ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    await shareOrDownload(new Blob([bytes], { type }), name);
   } catch (e) {
     console.error(e);
     toast(e.message, 'error');
   }
+}
+
+// ---------- 照片 ----------
+const photoUrls = [];
+window.addEventListener('hashchange', () => { while (photoUrls.length) URL.revokeObjectURL(photoUrls.pop()); });
+function photoUrl(rec) {
+  const u = URL.createObjectURL(new Blob([rec.bytes], { type: rec.type || 'image/jpeg' }));
+  photoUrls.push(u);
+  return u;
+}
+function viewPhoto(src, caption) {
+  modal(caption || '照片', h('img', { src, class: 'photo-full', alt: caption || '照片' }), [{ label: '關閉', value: true }]);
+}
+
+async function photoGallery(list, date) {
+  if (!list.length) return h('p', { class: 'muted small' }, '無');
+  const recs = await S.getPhotos(list.map((p) => p.id));
+  return h('div', { class: 'photos' }, list.map((p, i) => {
+    const rec = recs.get(p.id);
+    const cap = `照片${i + 1}：${p.caption || ''}`;
+    const src = rec ? photoUrl(rec) : null;
+    return h('figure', { class: 'photo' },
+      src ? h('img', { src, alt: cap, onclick: () => viewPhoto(src, cap) }) : h('div', { class: 'photo-missing' }, '照片檔不在這支手機'),
+      h('figcaption', { class: 'small' }, cap,
+        p.takenAt ? h('span', { class: `muted${p.takenAt.slice(0, 10) !== date ? ' error' : ''}` }, `（拍攝 ${p.takenAt}）`) : null));
+  }));
+}
+
+function photoEditor(c, date, data, changed) {
+  if (!data.photos) data.photos = [];
+  const box = h('div', {});
+  const draw = async () => {
+    const recs = await S.getPhotos(data.photos.map((p) => p.id));
+    box.replaceChildren(
+      h('div', { class: 'photos' }, data.photos.map((p, i) => {
+        const rec = recs.get(p.id);
+        const src = rec ? photoUrl(rec) : null;
+        const cap = h('textarea', { class: 'input', rows: 2, placeholder: '照片說明（例：2F 柱鋼筋綁紮）', value: p.caption || '' });
+        cap.addEventListener('input', () => { p.caption = cap.value; changed(); });
+        const move = (k) => { const j = i + k; if (j < 0 || j >= data.photos.length) return; [data.photos[i], data.photos[j]] = [data.photos[j], data.photos[i]]; changed(); draw(); };
+        return h('figure', { class: 'photo' },
+          src ? h('img', { src, alt: `照片${i + 1}`, onclick: () => viewPhoto(src, `照片${i + 1}`) }) : h('div', { class: 'photo-missing' }, '照片檔不在這支手機'),
+          h('div', { class: `small ${p.takenAt && p.takenAt.slice(0, 10) !== date ? 'error' : 'muted'}` }, `照片${i + 1}｜拍攝 ${p.takenAt || '不明'}`),
+          cap,
+          h('div', { class: 'row gap' },
+            h('button', { class: 'btn btn-small', onclick: () => move(-1) }, '↑'),
+            h('button', { class: 'btn btn-small', onclick: () => move(1) }, '↓'),
+            h('button', { class: 'btn btn-small btn-danger', onclick: async () => {
+              if (!(await confirmBox('刪除照片', `確定刪除照片${i + 1}？`, '刪除'))) return;
+              data.photos.splice(i, 1); changed(); draw();
+            } }, '刪除')));
+      })),
+      h('div', { class: 'small muted' }, `${data.photos.length}／${M.MAX_PHOTOS_PER_DAY} 張。照片會自動縮小（長邊 1600 像素），並移除定位等資訊。`),
+      h('div', { class: 'row gap' },
+        h('button', { class: 'btn', onclick: () => pick(true) }, '拍照'),
+        h('button', { class: 'btn', onclick: () => pick(false) }, '從相簿選')));
+  };
+  const pick = (camera) => {
+    const input = h('input', { type: 'file', accept: 'image/*', style: { display: 'none' }, ...(camera ? { capture: 'environment' } : { multiple: true }) });
+    input.addEventListener('change', async () => {
+      const files = [...input.files];
+      input.remove();
+      if (!files.length) return;
+      const room = M.MAX_PHOTOS_PER_DAY - data.photos.length;
+      if (files.length > room) toast(`每天最多 ${M.MAX_PHOTOS_PER_DAY} 張，只加入前 ${Math.max(0, room)} 張`, 'error');
+      const done = [];
+      toast('照片處理中…');
+      for (const f of files.slice(0, Math.max(0, room))) {
+        try {
+          const r = await compressPhoto(f);
+          const id = await S.addPhoto(c, r);
+          if (data.photos.some((p) => p.id === id) || done.some((p) => p.id === id)) continue;
+          done.push({ id, caption: '', takenAt: r.takenAt });
+        } catch (e) { toast(e.message, 'error'); }
+      }
+      const off = done.filter((p) => p.takenAt.slice(0, 10) !== date);
+      if (off.length && !(await confirmBox('照片日期和日誌不同',
+        `有 ${off.length} 張照片的拍攝日期不是 ${date}（${[...new Set(off.map((p) => p.takenAt.slice(0, 10)))].join('、')}）。仍要加入嗎？`, '仍要加入'))) {
+        const keep = done.filter((p) => !off.includes(p));
+        done.length = 0; done.push(...keep);
+      }
+      if (!done.length) return;
+      data.photos.push(...done);
+      changed();
+      draw();
+    });
+    document.body.append(input);
+    input.click();
+  };
+  draw();
+  return box;
 }
 
 function buildReviewForm(c, v) {
@@ -1122,5 +1253,7 @@ async function boot() {
   }
   window.addEventListener('hashchange', () => { window.onbeforeunload = null; });
   render();
+  // 清掉沒有日誌用到的照片（背景執行）
+  setTimeout(() => S.gcPhotos().catch((e) => console.warn('照片清理失敗', e)), 3000);
 }
 boot();

@@ -137,7 +137,7 @@ try {
   await submitDay();
   ok((await ven.locator('main').textContent()).includes('35'), '第三天累計 10+20+5=35');
   await ven.goto(`${URL0}#/case/${await caseId(ven)}`);
-  const venZip = await download(ven, () => ven.getByRole('button', { name: '傳給監造' }).click());
+  const venZip = await download(ven, async () => { await ven.getByRole('button', { name: '傳給監造' }).click(); await modalBtn(ven, '只傳新增的'); });
 
   // ---- 竄改檔案應被拒 ----
   const z = await JSZip.loadAsync(fs.readFileSync(venZip));
@@ -184,7 +184,7 @@ try {
     await sup.waitForSelector('.chip-approved');
   }
   await sup.goto(`${URL0}#/case/${cid}`); await sup.waitForSelector('main .card, main table, main p');
-  const supZip = await download(sup, () => sup.getByRole('button', { name: /傳給廠商/ }).click());
+  const supZip = await download(sup, async () => { await sup.getByRole('button', { name: /傳給廠商/ }).click(); await modalBtn(sup, '只傳新增的'); });
 
   // ---- 廠商收到審核，修正第一天 ----
   await ven.goto(URL0);
@@ -217,7 +217,9 @@ try {
 
   // ---- 停工批次登記（明天之後不能登記；這裡用重送驗證已足，另測未來日期被擋） ----
   await ven.goto(`${URL0}#/case/${cid}`); await ven.waitForSelector('main .card, main table, main p');
-  const v2zip = await download(ven, () => ven.getByRole('button', { name: '傳給監造' }).click());
+  const v2zip = await download(ven, async () => { await ven.getByRole('button', { name: '傳給監造' }).click(); await modalBtn(ven, '只傳新增的'); });
+  const v2j = JSON.parse(await (await JSZip.loadAsync(fs.readFileSync(v2zip))).file('data.json').async('string'));
+  ok(v2j.versions.length === 1 && v2j.versions[0].version === 2, `增量交換只含新的第 2 版（${v2j.versions.length} 筆）`);
   await sup.goto(URL0 + "#/");
   await importFile(sup, v2zip);
   ok((await sup.locator('.modal').textContent()).includes('新增 1 筆'), '監造收到第 2 版');

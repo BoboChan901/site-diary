@@ -1,13 +1,13 @@
 // 離線快取：程式更新時改 CACHE 版本號
-const CACHE = 'site-diary-v0.3.0';
+const CACHE = 'site-diary-v0.4.0';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/app.js', './js/db.js', './js/model.js', './js/services.js', './js/ui.js', './js/pdf.js', './js/boq.js', './js/vendor/xlsx.full.min.js', './js/vendor/jszip.min.js',
+  './js/app.js', './js/db.js', './js/model.js', './js/services.js', './js/ui.js', './js/pdf.js', './js/render.js', './js/docx.js', './js/photo.js', './js/boq.js', './js/vendor/xlsx.full.min.js', './js/vendor/jszip.min.js',
   './js/vendor/pdf-lib.min.js', './js/vendor/fontkit.umd.min.js', './fonts/NotoSansTC-Regular.ttf',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
 ];
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))) /* 略過瀏覽器快取，確保整組都是新版 */).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k))))

@@ -121,7 +121,7 @@ try {
   if (await ven.locator('.modal-actions button', { hasText: '仍要送出' }).count()) await modalBtn(ven, '仍要送出');
   await sign(ven); await ven.waitForSelector('.chip-submitted');
   await ven.goto(`${URL0}#/case/${cid}`); await ven.waitForSelector('.days');
-  const vz = await download(ven, () => ven.getByRole('button', { name: '傳給監造' }).click());
+  const vz = await download(ven, async () => { await ven.getByRole('button', { name: '傳給監造' }).click(); await modalBtn(ven, '只傳新增的'); });
   await importFile(sup, vz); await modalBtn(sup, '好');
 
   // ---- 變更設計 ----

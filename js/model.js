@@ -1,6 +1,7 @@
 // 施工日誌：資料模型與規則（純邏輯，不碰畫面與儲存，方便測試與日後改接主機）
 export const SCHEMA_VERSION = 1;
-export const APP_VERSION = '0.3.0';
+export const APP_VERSION = '0.4.0';
+export const MAX_PHOTOS_PER_DAY = 20;
 
 export const FORMATS = {
   B144: { code: 'B144', label: '建築物施工日誌（B14-4，內政部）' },
@@ -16,7 +17,7 @@ export const SECTIONS = [
   { key: 's6', label: '六、取樣試驗' },
   { key: 's7', label: '七、通知協力廠商' },
   { key: 's8', label: '八、重要事項' },
-  { key: 'att', label: '附頁（明日預定）' },
+  { key: 'att', label: '附頁（明日預定、照片）' },
 ];
 
 export const WORKER_PRESETS = ['模板工', '鋼筋工', '混凝土工', '泥作工', '水電工', '鐵工', '木工', '油漆工', '防水工', '磁磚工', '焊接工', '雜工', '機具操作手', '技術士'];
@@ -198,6 +199,7 @@ export function emptyLogData(c, date) {
     notifySubs: '',
     important: '',
     tomorrow: '',
+    photos: [], // 附頁照片 {id(內容雜湊), caption, takenAt}
     stop: null, // {reason}
   };
 }
@@ -359,6 +361,8 @@ export function diffData(oldData, newData) {
 
 // 把欄位路徑轉成看得懂的名稱
 export function fieldLabel(c, data, path) {
+  const pm = path.match(/^photos\[(\d+)\]\.(\w+)$/);
+  if (pm) return `照片${Number(pm[1]) + 1}／${{ caption: '說明', id: '照片檔', takenAt: '拍攝時間' }[pm[2]] || pm[2]}`;
   const m = path.match(/^(items|materials|workers|equipment)\[(\d+)\]\.(\w+)$/);
   const colName = { today: '本日', remark: '備註', name: '名稱' };
   if (m) {
@@ -379,6 +383,31 @@ weatherAM: '天氣（上午）', weatherPM: '天氣（下午）', fillDate: '填
     'stop.reason': '停工原因', type: '類型',
   };
   return simple[path] || path;
+}
+
+// ---------- 照片 ----------
+export function photoIdsOf(versions) {
+  const s = new Set();
+  for (const v of versions) for (const p of v.data?.photos || []) if (p.id) s.add(p.id);
+  return s;
+}
+
+// ---------- 增量交換：這一版目前的「指紋」，與上次匯出時不同才需要再傳 ----------
+export function exchangeFingerprint(v, role) {
+  if (role === 'vendor') return v.hash || '';
+  return v.review ? `${v.hash}|${v.review.reviewedAt}|${v.status}` : '';
+}
+export function pendingForExchange(versions, role, sent = {}) {
+  const eligible = versions.filter((v) => (role === 'vendor' ? v.submittedAt : v.review));
+  return eligible.filter((v) => sent[v.id] !== exchangeFingerprint(v, role));
+}
+
+// 監造端：從開工日到已收到的最後一天之間，有哪些日期完全沒收到
+export function missingDates(c, versions) {
+  if (!c.startDate || !versions.length) return [];
+  const have = new Set(versions.map((v) => v.date));
+  const last = [...have].sort().pop();
+  return dateRange(c.startDate, last).filter((d) => !have.has(d));
 }
 
 // ---------- 交換檔驗證規則 ----------

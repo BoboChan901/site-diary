@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/model.test.mjs tests/boq.test.mjs",
-    "e2e": "node tests/e2e.mjs && node tests/e2e-boq.mjs"
+    "test": "node --test tests/model.test.mjs tests/boq.test.mjs tests/photo.test.mjs",
+    "e2e": "node tests/e2e.mjs && node tests/e2e-boq.mjs && node tests/e2e-photo.mjs"
   }
 }

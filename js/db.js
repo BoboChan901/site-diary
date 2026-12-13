@@ -1,7 +1,7 @@
 // IndexedDB 儲存層（之後改接主機時，只要換掉這一層）
 const DB_NAME = 'site-diary';
-const DB_VER = 1;
-const STORES = ['cases', 'versions', 'changes', 'meta'];
+const DB_VER = 2; // v2：新增照片
+const STORES = ['cases', 'versions', 'changes', 'meta', 'photos'];
 let dbp = null;
 
 function open() {
@@ -20,8 +20,19 @@ function open() {
         s.createIndex('caseId', 'caseId');
       }
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
+      // 照片：id＝照片內容的 SHA-256，{ id, caseId, bytes(ArrayBuffer), type, w, h, createdAt }
+      if (!db.objectStoreNames.contains('photos')) {
+        const s = db.createObjectStore('photos', { keyPath: 'id' });
+        s.createIndex('caseId', 'caseId');
+        s.createIndex('createdAt', 'createdAt');
+      }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onblocked = () => reject(new Error('資料庫需要升級，請關閉其他開著的施工日誌分頁後重新開啟'));
+    req.onsuccess = () => {
+      const d = req.result;
+      d.onversionchange = () => d.close(); // 讓新版 App 能升級
+      resolve(d);
+    };
     req.onerror = () => reject(req.error);
   });
   return dbp;
@@ -67,6 +78,17 @@ export const db = {
       for (const [store, value] of entries) t.objectStore(store).put(value);
     });
   },
+  async keys(store) {
+    return tx([store], 'readonly', (t) => wrap(t.objectStore(store).getAllKeys()));
+  },
+  // 建立時間早於 iso 的照片 id（只取 key，不載入照片內容）
+  async photoKeysBefore(iso) {
+    return tx(['photos'], 'readonly', (t) => wrap(t.objectStore('photos').index('createdAt').getAllKeys(IDBKeyRange.upperBound(iso, true))));
+  },
+  async delMany(store, keys) {
+    if (!keys.length) return;
+    return tx([store], 'readwrite', (t) => { for (const k of keys) t.objectStore(store).delete(k); });
+  },
   async del(store, key) {
     return tx([store], 'readwrite', (t) => wrap(t.objectStore(store).delete(key)));
   },
@@ -77,9 +99,10 @@ export const db = {
   async setMeta(key, value) {
     return this.put('meta', { key, value });
   },
+  // 文字資料（不含照片，照片另外處理）
   async dumpAll() {
     const out = {};
-    for (const s of STORES) out[s] = await this.all(s);
+    for (const s of STORES) if (s !== 'photos') out[s] = await this.all(s);
     return out;
   },
   async replaceAll(dump) {

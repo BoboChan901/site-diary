@@ -1,6 +1,7 @@
 // 業務流程：存檔、送出、審核、停工、交換檔、備份（組合 model 與 db）
 import { db } from './db.js';
 import * as M from './model.js';
+import { imageSize } from './photo.js';
 
 const JSZip = globalThis.JSZip;
 
@@ -174,11 +175,15 @@ export async function refreshRecalc(c) {
 }
 
 // ---------- 交換檔 ----------
-async function buildZip(payload, extraName) {
+const MAX_SCHEMA = 2; // 1：交換檔（含照片也相容）；2：含照片的備份檔
+
+async function buildZip(payload, extraName, photos = []) {
   const json = JSON.stringify(payload);
   const bytes = new TextEncoder().encode(json);
   const zip = new JSZip();
   zip.file('data.json', bytes);
+  // 照片檔名＝內容雜湊，匯入時逐張驗證；JPEG 已壓縮，不再壓
+  for (const p of photos) zip.file(`photos/${p.id}.jpg`, p.bytes, { compression: 'STORE' });
   zip.file('checksum.sha256', await M.sha256Hex(bytes));
   zip.file('說明.txt', `施工日誌交換檔\n請用施工日誌 App 的「匯入檔案」開啟，不要解壓縮修改。\n${extraName || ''}\n`);
   return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/zip' });
@@ -198,8 +203,17 @@ async function readZip(file) {
   const sum = (await sumFile.async('string')).trim();
   if ((await M.sha256Hex(bytes)) !== sum) throw new Error('檢查碼不符：檔案在傳送過程中損毀或被修改');
   const payload = JSON.parse(new TextDecoder().decode(bytes));
-  if (payload.schema > M.SCHEMA_VERSION) throw new Error('這個檔案由較新版的 App 產生，請先更新 App（重新整理頁面）');
-  return payload;
+  if (payload.schema > MAX_SCHEMA) throw new Error('這個檔案由較新版的 App 產生，請先更新 App（重新整理頁面）');
+  // 照片：每張的內容雜湊必須和檔名相同，否則整個檔案拒絕
+  const photos = [];
+  for (const f of Object.values(zip.files)) {
+    const m = f.name.match(/^photos\/([0-9a-f]{64})\.jpg$/);
+    if (f.dir || !m) continue;
+    const pb = await f.async('arraybuffer');
+    if ((await M.sha256Hex(pb)) !== m[1]) throw new Error('檔案裡的照片被修改過，整個檔案拒絕匯入');
+    photos.push({ id: m[1], bytes: pb });
+  }
+  return { payload, photos };
 }
 
 const SETTINGS_FIELDS = ['format', 'name', 'shortName', 'contractor', 'owner', 'supervisorOrg', 'siteManager', 'permitWord', 'permitNo',
@@ -210,36 +224,95 @@ function pickSettings(c) {
   return Object.fromEntries(SETTINGS_FIELDS.map((k) => [k, c[k]]));
 }
 
-export async function exportExchange(c) {
+function sentKey(caseId) {
+  return `sent|${caseId}`;
+}
+
+// 匯出交換檔。預設只放上次匯出之後新增或有變動的；full＝全部重傳
+// 回傳 { blob, name, count, photoCount, commit }：檔案確定傳出後呼叫 commit() 記下已傳
+export async function exportExchange(c, { full = false } = {}) {
   const all = await versionsOf(c.id);
   const from = c.role;
-  let versions;
-  if (from === 'vendor') {
-    versions = all.filter((v) => v.submittedAt); // 草稿不外傳
-  } else {
-    versions = all.filter((v) => v.review); // 監造只回傳已審核的
+  const sent = full ? {} : ((await db.getMeta(sentKey(c.id), null))?.map || {});
+  const versions = M.pendingForExchange(all, from, sent); // 廠商：送出過的（草稿不外傳）；監造：已審核的
+  // 照片：廠商一律附上這些版本用到的照片；監造只在全部重傳時附上（廠商本來就有）
+  let photos = [];
+  if (from === 'vendor' || full) {
+    const got = await getPhotos([...M.photoIdsOf(versions)]);
+    photos = [...got.values()];
   }
+  const prevMeta = await db.getMeta(sentKey(c.id), null);
+  const changesAll = from === 'vendor' ? await changesOf(c.id) : [];
+  const since = full ? '' : (prevMeta?.changesAt || '');
+  const changes = changesAll.filter((ch) => ch.at > since);
   const payload = {
     format: 'site-diary-exchange',
-    schema: M.SCHEMA_VERSION,
+    schema: 1,
     app: M.APP_VERSION,
     from,
+    full,
     createdAt: new Date().toISOString(),
     caseId: c.id,
     settings: from === 'supervisor' ? pickSettings(c) : { settingsVersion: c.settingsVersion },
     versions,
-    changes: from === 'vendor' ? await changesOf(c.id) : [],
+    changes,
   };
-  const blob = await buildZip(payload, `${c.name}（${from === 'vendor' ? '廠商→監造' : '監造→廠商'}）`);
+  const blob = await buildZip(payload, `${c.name}（${from === 'vendor' ? '廠商→監造' : '監造→廠商'}）`, photos);
   const who = from === 'vendor' ? '廠商' : '監造';
   const name = M.safeFileName(`${M.rocDate7(M.localToday())}_施工日誌交換檔_${c.shortName}_${who}`) + '.zip';
-  return { blob, name, count: versions.length };
+  const commit = async () => {
+    const cur = (await db.getMeta(sentKey(c.id), null)) || { map: {}, changesAt: '' };
+    for (const v of versions) cur.map[v.id] = M.exchangeFingerprint(v, from);
+    const lastCh = changesAll.reduce((m, ch) => (ch.at > m ? ch.at : m), cur.changesAt || '');
+    await db.setMeta(sentKey(c.id), { map: cur.map, changesAt: lastCh, at: new Date().toISOString(), count: versions.length });
+  };
+  return { blob, name, count: versions.length, photoCount: photos.length, size: blob.size, commit };
+}
+
+export async function lastSent(caseId) {
+  return db.getMeta(sentKey(caseId), null);
+}
+
+// ---------- 照片 ----------
+export async function addPhoto(c, { bytes, w, h }) {
+  const id = await M.sha256Hex(bytes);
+  const exists = await db.get('photos', id);
+  if (!exists) await db.put('photos', { id, caseId: c.id, bytes, type: 'image/jpeg', w, h, createdAt: new Date().toISOString() });
+  return id;
+}
+export async function getPhotos(ids) {
+  const m = new Map();
+  for (const id of ids) {
+    const p = await db.get('photos', id);
+    if (p) m.set(id, p);
+  }
+  return m;
+}
+async function storePhotos(caseId, list, wanted) {
+  const puts = [];
+  for (const p of list) {
+    if (wanted && !wanted.has(p.id)) continue;
+    if (await db.get('photos', p.id)) continue;
+    const sz = imageSize(p.bytes) || {};
+    puts.push(['photos', { id: p.id, caseId, bytes: p.bytes, type: 'image/jpeg', w: sz.w, h: sz.h, createdAt: new Date().toISOString() }]);
+  }
+  await db.putMany(puts);
+  return puts.length;
+}
+// 清掉沒有任何日誌用到的照片（只清 1 天前加入的，避免清到正在填寫的）
+export async function gcPhotos() {
+  const used = M.photoIdsOf(await db.all('versions'));
+  const before = new Date(Date.now() - 86400000).toISOString();
+  const old = await db.photoKeysBefore(before);
+  const drop = old.filter((k) => !used.has(k));
+  await db.delMany('photos', drop);
+  return drop.length;
 }
 
 export async function importExchange(file) {
-  const p = await readZip(file);
+  const { payload: p, photos: zipPhotos } = await readZip(file);
   if (p.format !== 'site-diary-exchange') throw new Error('不是施工日誌交換檔');
-  const report = { caseName: '', added: 0, same: 0, conflicts: [], reviewsApplied: 0, settings: '', created: false };
+  const report = { caseName: '', added: 0, same: 0, conflicts: [], reviewsApplied: 0, settings: '', created: false, photos: 0, missingPhotos: 0, missingDates: [] };
   // 任何一筆內容與雜湊不符 → 視為被竄改，整個檔案拒絕
   for (const inc of p.versions || []) {
     if ((await M.versionHash(inc)) !== inc.hash) {
@@ -269,6 +342,7 @@ export async function importExchange(file) {
     }
     report.caseName = c.name;
     const puts = [];
+    const addedVersions = [];
     for (const inc of p.versions) {
       if ((await M.versionHash(inc)) !== inc.hash) {
         report.conflicts.push(`${inc.date} 第${inc.version}版：內容與雜湊不符，已拒絕`);
@@ -282,6 +356,7 @@ export async function importExchange(file) {
       if (!local) {
         puts.push(['versions', inc]); // 本機遺失時以監造資料補回
         report.added++;
+        addedVersions.push(inc);
       } else if (local.hash !== inc.hash) {
         report.conflicts.push(`${inc.date} 第${inc.version}版：與本機送出內容不同，未覆蓋`);
       } else if (local.review) {
@@ -293,6 +368,7 @@ export async function importExchange(file) {
       }
     }
     await db.putMany(puts);
+    report.photos = await storePhotos(c.id, zipPhotos, M.photoIdsOf(addedVersions));
   } else if (p.from === 'vendor') {
     // 監造收到廠商送出的日誌
     if (!c) throw new Error('本機沒有這個案件。廠商的檔案只能匯入到建立案件的監造手機');
@@ -302,6 +378,7 @@ export async function importExchange(file) {
     }
     report.caseName = c.name;
     const puts = [];
+    const addedVersions = [];
     for (const inc0 of p.versions) {
       const inc = { ...inc0, review: null, status: 'submitted', stopCountsInDuration: null, recalcAt: null };
       if (!inc.submittedAt || !inc.signature) continue;
@@ -311,13 +388,20 @@ export async function importExchange(file) {
       }
       const local = await db.get('versions', inc.id);
       const d = M.decideIncomingVersion(local, inc);
-      if (d === 'add') { puts.push(['versions', inc]); report.added++; }
+      if (d === 'add') { puts.push(['versions', inc]); report.added++; addedVersions.push(inc); }
       else if (d === 'same') report.same++;
       else report.conflicts.push(`${inc.date} 第${inc.version}版：本機已有不同內容，未覆蓋`);
     }
     const existingChanges = new Set((await changesOf(c.id)).map((x) => x.id));
     for (const ch of p.changes || []) if (!existingChanges.has(ch.id) && ch.caseId === c.id) puts.push(['changes', ch]);
     await db.putMany(puts);
+    report.photos = await storePhotos(c.id, zipPhotos, M.photoIdsOf(addedVersions));
+    // 檢查：有沒有缺照片、缺日期（廠商漏傳時請對方「全部重傳」）
+    const nowAll = await versionsOf(c.id);
+    const need = [...M.photoIdsOf(nowAll)];
+    const have = await getPhotos(need);
+    report.missingPhotos = need.length - have.size;
+    report.missingDates = M.missingDates(c, nowAll);
   } else {
     throw new Error('無法辨識檔案來源');
   }
@@ -337,19 +421,23 @@ export async function lockAndBumpSettings(c) {
 export async function exportBackup() {
   const dump = await db.dumpAll();
   dump.meta = dump.meta.filter((m) => m.key !== 'lastBackupAt');
-  const payload = { format: 'site-diary-backup', schema: M.SCHEMA_VERSION, app: M.APP_VERSION, createdAt: new Date().toISOString(), dump };
-  const blob = await buildZip(payload, '整機備份（含所有案件）');
+  const photos = await db.all('photos');
+  const photoIndex = photos.map(({ bytes, ...rest }) => rest);
+  const payload = { format: 'site-diary-backup', schema: 2, app: M.APP_VERSION, createdAt: new Date().toISOString(), dump, photoIndex };
+  const blob = await buildZip(payload, '整機備份（含所有案件與照片）', photos);
   await db.setMeta('lastBackupAt', new Date().toISOString());
   const name = `${M.rocDate7(M.localToday())}_施工日誌備份.zip`;
   return { blob, name };
 }
 
 export async function restoreBackup(file) {
-  const p = await readZip(file);
+  const { payload: p, photos } = await readZip(file);
   if (p.format !== 'site-diary-backup') throw new Error('不是施工日誌備份檔');
-  await db.replaceAll(p.dump);
+  const info = new Map((p.photoIndex || []).map((x) => [x.id, x]));
+  const records = photos.map((ph) => ({ type: 'image/jpeg', createdAt: p.createdAt, ...(info.get(ph.id) || {}), id: ph.id, bytes: ph.bytes }));
+  await db.replaceAll({ ...p.dump, photos: records });
   await db.setMeta('lastBackupAt', p.createdAt);
-  return { cases: p.dump.cases.length, versions: p.dump.versions.length, createdAt: p.createdAt };
+  return { cases: p.dump.cases.length, versions: p.dump.versions.length, photos: records.length, createdAt: p.createdAt };
 }
 
 // ---------- PIN ----------
