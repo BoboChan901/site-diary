@@ -21,25 +21,25 @@ export const NOTES = {
   ],
 };
 
-const box = (v) => (v ? '■' : '□');
-const fmtNum = (n) => {
+export const box = (v) => (v ? '■' : '□');
+export const fmtNum = (n) => {
   if (n === '' || n === null || n === undefined) return '';
   const x = Number(n);
   if (!Number.isFinite(x)) return String(n);
   return String(Math.round(x * 10000) / 10000);
 };
-function rocParts(s) {
+export function rocParts(s) {
   if (!s) return ['', '', ''];
   const [y, m, d] = s.split('-').map(Number);
   return [y - 1911, m, d];
 }
-function rocFull(s) {
+export function rocFull(s) {
   if (!s) return '　　年　　月　　日';
   const [y, m, d] = rocParts(s);
   return `${y} 年 ${m} 月 ${d} 日`;
 }
 
-function dataUrlBytes(u) {
+export function dataUrlBytes(u) {
   const b64 = String(u).split(',')[1] || '';
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);

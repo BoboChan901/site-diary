@@ -1,7 +1,7 @@
 // IndexedDB 儲存層（之後改接主機時，只要換掉這一層）
 const DB_NAME = 'site-diary';
-const DB_VER = 2; // v2：新增照片
-const STORES = ['cases', 'versions', 'changes', 'meta', 'photos'];
+const DB_VER = 3; // v2：新增照片；v3：新增監造報表
+const STORES = ['cases', 'versions', 'changes', 'meta', 'photos', 'reports'];
 let dbp = null;
 
 function open() {
@@ -25,6 +25,11 @@ function open() {
         const s = db.createObjectStore('photos', { keyPath: 'id' });
         s.createIndex('caseId', 'caseId');
         s.createIndex('createdAt', 'createdAt');
+      }
+      // 監造報表（只存在監造手機）：id＝caseId|date|version
+      if (!db.objectStoreNames.contains('reports')) {
+        const s = db.createObjectStore('reports', { keyPath: 'id' });
+        s.createIndex('caseId', 'caseId');
       }
     };
     req.onblocked = () => reject(new Error('資料庫需要升級，請關閉其他開著的施工日誌分頁後重新開啟'));

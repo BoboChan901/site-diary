@@ -1,6 +1,6 @@
 // 施工日誌：資料模型與規則（純邏輯，不碰畫面與儲存，方便測試與日後改接主機）
 export const SCHEMA_VERSION = 1;
-export const APP_VERSION = '0.4.0';
+export const APP_VERSION = '0.5.0';
 export const MAX_PHOTOS_PER_DAY = 20;
 
 export const FORMATS = {
@@ -92,9 +92,9 @@ export async function sha256Hex(input) {
 export function safeFileName(s) {
   return String(s).replace(/[\/\\:*?"<>|\r\n\t]/g, '').trim();
 }
-export function exportFileName(logDate, shortName, versionNo, isFinal, ext) {
+export function exportFileName(logDate, shortName, versionNo, isFinal, ext, kind = '施工日誌') {
   const tag = isFinal ? '定稿' : `v${versionNo}`;
-  return safeFileName(`${rocDate7(logDate)}_施工日誌_${shortName}_${tag}`) + '.' + ext;
+  return safeFileName(`${rocDate7(logDate)}_${kind}_${shortName}_${tag}`) + '.' + ext;
 }
 
 // ---------- 案件 ----------

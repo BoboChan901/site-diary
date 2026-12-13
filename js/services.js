@@ -2,6 +2,7 @@
 import { db } from './db.js';
 import * as M from './model.js';
 import { imageSize } from './photo.js';
+import * as RP from './report.js';
 
 const JSZip = globalThis.JSZip;
 
@@ -438,6 +439,61 @@ export async function restoreBackup(file) {
   await db.replaceAll({ ...p.dump, photos: records });
   await db.setMeta('lastBackupAt', p.createdAt);
   return { cases: p.dump.cases.length, versions: p.dump.versions.length, photos: records.length, createdAt: p.createdAt };
+}
+
+// ---------- 監造報表（只在監造手機） ----------
+export async function reportsOf(caseId) {
+  return db.byCase('reports', caseId);
+}
+function latestReport(list, date) {
+  return list.filter((r) => r.date === date).reduce((a, b) => (!a || b.version > a.version ? b : a), null);
+}
+export async function createReport(c, date) {
+  if (c.role !== 'supervisor') throw new Error('只有監造可以建立監造報表');
+  if (latestReport(await reportsOf(c.id), date)) throw new Error('這一天已經有監造報表');
+  const now = new Date().toISOString();
+  const r = {
+    id: `${c.id}|${date}|1`, caseId: c.id, date, version: 1, status: 'draft',
+    data: RP.emptyReportData(c, await versionsOf(c.id), date),
+    header: null, signature: null, hash: null, createdAt: now, savedAt: now,
+  };
+  await db.put('reports', r);
+  return r;
+}
+export async function saveReport(rep) {
+  const cur = await db.get('reports', rep.id);
+  if (cur && cur.status !== 'draft') throw new Error('這一版已簽名定稿，不能修改');
+  rep.savedAt = new Date().toISOString();
+  await db.put('reports', rep);
+  return rep;
+}
+// 重新帶入施工日誌（覆蓋天氣、進度、一、四（一）、五；三只在空白時帶入）
+export async function refillReport(c, rep) {
+  const f = RP.fromDiary(c, await versionsOf(c.id), rep.date);
+  if (!f.diaryRef) throw new Error('這一天沒有施工日誌');
+  const { s3, ...rest } = f;
+  rep.data = { ...rep.data, ...rest, s3: rep.data.s3 || s3 };
+  return saveReport(rep);
+}
+export async function signReport(c, date, signatureImage) {
+  const rep = latestReport(await reportsOf(c.id), date);
+  if (!rep || rep.status !== 'draft') throw new Error('沒有可簽名的草稿');
+  rep.header = RP.reportHeader(c, await versionsOf(c.id), date);
+  rep.signature = { image: signatureImage, signedAt: new Date().toISOString(), signer: (await deviceUser()) || '監造' };
+  rep.status = 'signed';
+  rep.hash = await RP.reportHash(rep);
+  await db.put('reports', rep);
+  return rep;
+}
+// 已簽名的報表要修改：升一版（舊版保留）
+export async function reviseReport(c, date) {
+  const cur = latestReport(await reportsOf(c.id), date);
+  if (!cur || cur.status !== 'signed') throw new Error('只有已簽名的報表需要升版');
+  const now = new Date().toISOString();
+  const r = { ...structuredClone(cur), id: `${c.id}|${date}|${cur.version + 1}`, version: cur.version + 1, status: 'draft',
+    header: null, signature: null, hash: null, createdAt: now, savedAt: now };
+  await db.put('reports', r);
+  return r;
 }
 
 // ---------- PIN ----------

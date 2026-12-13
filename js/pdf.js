@@ -1,6 +1,7 @@
 // 施工日誌 PDF（官方格式：B14-4／附表四）
 import * as M from './model.js';
 import { renderLog, logMeta } from './render.js';
+import { renderReport } from './report.js';
 
 const MM = 72 / 25.4;
 const PAGE = { w: 595.28, h: 841.89 };
@@ -222,4 +223,21 @@ export async function buildLogPdf(c, allVersions, v, opts = {}) {
   L.footers();
   const bytes = await pdf.save();
   return { bytes, name: M.exportFileName(v.date, c.shortName, v.version, meta.isFinal, 'pdf') };
+}
+
+// 監造報表 PDF（附表五）。header：簽名時存下的表頭，草稿傳即時計算值
+export async function buildReportPdf(c, rep, header) {
+  const { PDFDocument } = globalThis.PDFLib;
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(globalThis.fontkit);
+  const font = await pdf.embedFont(await loadFont(), { subset: true });
+  const isFinal = rep.status === 'signed';
+  pdf.setTitle(`公共工程監造報表 ${rep.date} 第${rep.version}版`);
+  pdf.setAuthor(c.supervisorOrg || '');
+  pdf.setCreator('施工日誌 App');
+  const L = new Layout(pdf, font, { watermark: !isFinal, footerText: `${c.shortName}｜監造報表｜${rep.date}｜第 ${rep.version} 版${isFinal ? '' : '｜草稿'}` });
+  await renderReport(L, c, rep, header);
+  L.footers();
+  const bytes = await pdf.save();
+  return { bytes, name: M.exportFileName(rep.date, c.shortName, rep.version, isFinal, 'pdf', '監造報表') };
 }

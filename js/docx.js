@@ -1,6 +1,7 @@
 // 施工日誌 Word（.docx）：與 PDF 同一份排版，產生可編輯的表格；正式紀錄以 PDF 為準
 import * as M from './model.js';
 import { renderLog, logMeta } from './render.js';
+import { renderReport } from './report.js';
 import { imageSize } from './photo.js';
 
 const TW = 1440 / 72; // 1pt = 20 twips
@@ -185,4 +186,13 @@ export async function buildLogDocx(c, allVersions, v, opts = {}) {
   await renderLog(W, c, allVersions, v, opts);
   const bytes = await W.build();
   return { bytes, name: M.exportFileName(v.date, c.shortName, v.version, meta.isFinal, 'docx') };
+}
+
+// 監造報表 Word（附表五）
+export async function buildReportDocx(c, rep, header) {
+  const isFinal = rep.status === 'signed';
+  const W = new DocxWriter({ footerText: `${c.shortName}｜監造報表｜${rep.date}｜第 ${rep.version} 版${isFinal ? '' : '｜草稿'}`, draft: !isFinal });
+  await renderReport(W, c, rep, header);
+  const bytes = await W.build();
+  return { bytes, name: M.exportFileName(rep.date, c.shortName, rep.version, isFinal, 'docx', '監造報表') };
 }

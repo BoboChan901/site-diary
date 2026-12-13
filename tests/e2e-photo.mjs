@@ -38,6 +38,13 @@ async function newPage() {
   await p.goto(URL0);
   return p;
 }
+
+// 審核後會詢問是否產生監造報表；這個測試不需要，按取消
+async function skipReport(p) {
+  await p.waitForSelector('.modal, .chip-approved, .chip-returned');
+  const m = p.locator('.modal', { hasText: '監造報表' });
+  if (await m.count()) await m.locator('.modal-actions button', { hasText: '取消' }).click();
+}
 const ok = (cond, msg) => { if (!cond) throw new Error('檢查失敗：' + msg); console.log('✓', msg); };
 async function modalBtn(p, label) { await p.locator('.modal-actions button', { hasText: label }).click(); }
 async function prompt(p, value) { await p.locator('.modal input').fill(value); await modalBtn(p, '確定'); }
@@ -113,7 +120,7 @@ try {
   await old.goto(URL0);
   await old.waitForSelector('.card.clickable');
   ok((await old.locator('main').textContent()).includes('舊資料工程'), '舊版資料庫升級後資料還在');
-  ok(await old.evaluate(async () => { const r = indexedDB.open('site-diary'); const db = await new Promise((x) => { r.onsuccess = () => x(r.result); }); const v = db.version; const has = db.objectStoreNames.contains('photos'); db.close(); return v === 2 && has; }), '資料庫升到第 2 版並有照片區');
+  ok(await old.evaluate(async () => { const r = indexedDB.open('site-diary'); const db = await new Promise((x) => { r.onsuccess = () => x(r.result); }); const v = db.version; const has = db.objectStoreNames.contains('photos'); db.close(); return v === 3 && has; }), '資料庫升到最新版並有照片區');
 
   // ---- 監造建案（開工 d0） ----
   const sup = await newPage();
@@ -239,6 +246,7 @@ try {
   // ---- 監造同意 → Word 定稿 ----
   await sup.getByRole('button', { name: '同意' }).click();
   await sign(sup);
+  await skipReport(sup);
   await sup.waitForSelector('.chip-approved');
   const fin = await download(sup, async () => { await sup.getByRole('button', { name: '輸出 Word' }).click(); await modalBtn(sup, '只有官方格式'); });
   ok(/_定稿\.docx$/.test(fin), '核定後 Word 標定稿 ' + path.basename(fin));

@@ -37,6 +37,13 @@ async function newPage() {
   await p.goto(URL0);
   return p;
 }
+
+// 審核後會詢問是否產生監造報表；這個測試不需要，按取消
+async function skipReport(p) {
+  await p.waitForSelector('.modal, .chip-approved, .chip-returned');
+  const m = p.locator('.modal', { hasText: '監造報表' });
+  if (await m.count()) await m.locator('.modal-actions button', { hasText: '取消' }).click();
+}
 const ok = (cond, msg) => { if (!cond) throw new Error('檢查失敗：' + msg); console.log('✓', msg); };
 async function modalBtn(p, label) { await p.locator('.modal-actions button', { hasText: label }).click(); }
 async function prompt(p, value) { await p.locator('.modal input').fill(value); await modalBtn(p, '確定'); }
@@ -176,11 +183,13 @@ try {
   if (shot) await sup.screenshot({ path: `${shot}/03-review.png`, fullPage: true });
   await sup.getByRole('button', { name: '退回' }).click();
   await sign(sup);
+  await skipReport(sup);
   await sup.waitForSelector('.chip-returned');
   for (const d of [d2, d3]) {
     await sup.goto(`${URL0}#/case/${cid}/day/${d}`); await sup.waitForSelector('main .card, main table, main p');
     await sup.getByRole('button', { name: '同意' }).click();
     await sign(sup);
+    await skipReport(sup);
     await sup.waitForSelector('.chip-approved');
   }
   await sup.goto(`${URL0}#/case/${cid}`); await sup.waitForSelector('main .card, main table, main p');
@@ -191,7 +200,8 @@ try {
   await importFile(ven, supZip);
   ok((await ven.locator('.modal').textContent()).includes('套用 3 筆審核結果'), '廠商套用 3 筆審核');
   await modalBtn(ven, '好');
-  await ven.goto(`${URL0}#/case/${cid}/day/${d1}`); await ven.waitForSelector('main .card, main table, main p');
+  await ven.goto(`${URL0}#/case/${cid}/day/${d1}`);
+  await ven.waitForFunction(() => document.querySelector('main')?.textContent.includes('第 1 版已被退回'), null, { timeout: 10000 }).catch(() => {});
   ok((await ven.locator('main').textContent()).includes('第 1 版已被退回'), '廠商看到退回說明');
   await ven.locator('.line', { hasText: '模板工程' }).locator('input[type=number]').fill('12');
   await ven.waitForTimeout(1800);

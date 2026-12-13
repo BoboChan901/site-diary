@@ -1,8 +1,9 @@
 import { db } from './db.js';
 import * as M from './model.js';
 import * as S from './services.js';
-import { buildLogPdf } from './pdf.js';
-import { buildLogDocx } from './docx.js';
+import { buildLogPdf, buildReportPdf } from './pdf.js';
+import { buildLogDocx, buildReportDocx } from './docx.js';
+import * as RP from './report.js';
 import { compressPhoto } from './photo.js';
 import * as B from './boq.js';
 import { h, toast, modal, confirmBox, promptBox, signaturePad, shareOrDownload, pickFile, statusChip } from './ui.js';
@@ -21,6 +22,8 @@ const routes = [
   [/^#\/case\/([^/]+)\/items$/, (id) => viewItemSelect(id)],
   [/^#\/case\/([^/]+)\/change$/, (id) => viewChange(id)],
   [/^#\/case\/([^/]+)\/changes$/, (id) => viewChanges(id)],
+  [/^#\/case\/([^/]+)\/reports$/, (id) => viewReports(id)],
+  [/^#\/case\/([^/]+)\/report\/(\d{4}-\d{2}-\d{2})(?:\/v(\d+))?$/, (id, d, v) => viewReport(id, d, v ? Number(v) : null)],
   [/^#\/case\/([^/]+)\/day\/(\d{4}-\d{2}-\d{2})(?:\/v(\d+))?$/, (id, d, v) => viewDay(id, d, v ? Number(v) : null)],
   [/^#\/case\/([^/]+)$/, (id) => viewCase(id)],
 ];
@@ -333,6 +336,7 @@ async function viewCaseEdit(id) {
     for (const k of Object.keys(f)) {
       if (k === 'plannedEndDate') continue;
       c[k] = f[k].type === 'number' ? Number(f[k].value) : f[k].value.trim();
+      if (k === 'contractAmount' || k === 'changedContractAmount') c[k] = c[k].replace(/[,，\s元]/g, '');
     }
     c.format = fmt.value;
     c.durationType = durType.value;
@@ -383,6 +387,11 @@ async function viewCaseEdit(id) {
     h('section', { class: 'card' }, h('h2', {}, '施工項目'), itemsBox),
     h('section', { class: 'card' }, h('h2', {}, '材料'), matsBox),
     h('section', { class: 'card' }, h('h2', {}, '工期展延'), h('p', { class: 'small muted' }, '依核定公文輸入，生效日起計入。'), extBox),
+    h('section', { class: 'card' }, h('h2', {}, '監造報表用'),
+      h('p', { class: 'small muted' }, '只用在監造報表，不會傳給廠商，修改後不必升版。'),
+      field('contractAmount', '原契約金額（元）', { inputmode: 'numeric' }),
+      field('changedContractAmount', '變更後契約金額（元，沒有變更免填）', { inputmode: 'numeric' }),
+      field('actualEndDate', '實際完工日期（完工後再填）', { type: 'date' })),
     h('div', { class: 'row gap sticky-actions' }, saveBtn, lockBtn));
   syncFmt();
   return view;
@@ -706,6 +715,7 @@ async function viewCase(id) {
           await sendExchange(c);
         } }, '傳給廠商（設定＋審核結果）'),
         pendingStops.length ? h('button', { class: 'btn', onclick: () => batchStops(c, pendingStops) }, `批次審核停工（${pendingStops.length}）`) : null,
+        h('a', { class: 'btn', href: `#/case/${c.id}/reports` }, '監造報表'),
       ] : [
         h('button', { class: 'btn btn-primary', onclick: () => go(`#/case/${c.id}/day/${today}`) }, '填寫今天'),
         h('a', { class: 'btn', href: `#/case/${c.id}/stop` }, '停工登記'),
@@ -1091,6 +1101,171 @@ async function dayViewer(c, all, date, v, ofDay) {
     c.role === 'vendor' && v.status === 'submitted' ? h('div', { class: 'info small' }, '已送出鎖定，等待監造審核。記得按案件頁的「傳給監造」。') : null);
 }
 
+// ---------- 監造報表（附表五） ----------
+async function supCase(id) {
+  const c = await guardCase(id);
+  if (c.role !== 'supervisor') throw new Error('監造報表只在監造手機使用');
+  return c;
+}
+
+async function viewReports(id) {
+  const c = await supCase(id);
+  const reps = await S.reportsOf(c.id);
+  const diaries = await S.versionsOf(c.id);
+  const byDiary = M.groupByDate(diaries);
+  const today = M.localToday();
+  const endDay = today < c.startDate ? c.startDate : today;
+  const days = c.startDate ? M.dateRange(c.startDate, endDay).reverse() : [];
+  const latestOf = (d) => reps.filter((r) => r.date === d).sort((a, b) => b.version - a.version)[0];
+  const counts = { none: 0, draft: 0 };
+  for (const d of days) { const r = latestOf(d); if (!r) counts.none++; else if (r.status === 'draft') counts.draft++; }
+  return page('監造報表',
+    h('div', { class: 'info small' }, '依附表五「公共工程監造報表」。只存在這支手機，會一起備份，不會傳給廠商。'),
+    h('div', { class: 'small' }, `未建立 ${counts.none} 天｜草稿 ${counts.draft} 天`),
+    h('ul', { class: 'list days' }, days.map((d) => {
+      const r = latestOf(d);
+      const changed = r && RP.diaryChanged(r, diaries);
+      const dst = M.dayStatus(byDiary.get(d));
+      return h('li', { class: 'card clickable row gap', onclick: () => go(`#/case/${c.id}/report/${d}`) },
+        h('span', { class: 'grow' }, `${d}（${M.weekday(d)}）`),
+        h('span', { class: 'small muted' }, `日誌：${M.STATUS_LABEL[dst]}`),
+        changed ? h('span', { class: 'chip chip-returned' }, '日誌已變動') : null,
+        r ? statusChip(r.status === 'signed' ? 'approved' : 'draft', r.status === 'signed' ? `已簽 第${r.version}版` : (r.version > 1 ? `修改中 第${r.version}版` : '草稿'))
+          : statusChip('none', '未建立'));
+    })));
+}
+
+async function viewReport(id, date, verNo) {
+  const c = await supCase(id);
+  const all = (await S.reportsOf(c.id)).filter((r) => r.date === date).sort((a, b) => a.version - b.version);
+  const diaries = await S.versionsOf(c.id);
+  if (!all.length) {
+    const dv = RP.diaryFor(diaries, date);
+    return page(`監造報表 ${date}`,
+      h('p', {}, dv ? `這一天有施工日誌（第 ${dv.version} 版，${M.STATUS_LABEL[dv.status]}），建立時會自動帶入。` : '這一天沒有收到施工日誌，可以先建立空白報表。'),
+      h('button', { class: 'btn btn-primary', onclick: async () => { await S.createReport(c, date); render(); } }, '建立監造報表'));
+  }
+  const rep = verNo ? all.find((r) => r.version === verNo) : all[all.length - 1];
+  if (!rep) throw new Error('找不到這一版');
+  const isLatest = rep.version === all[all.length - 1].version;
+  const header = rep.header || RP.reportHeader(c, diaries, date);
+  const changed = isLatest && RP.diaryChanged(rep, diaries);
+  const dv = RP.diaryFor(diaries, date);
+  const verSel = all.length > 1 ? h('select', { class: 'input', style: { width: 'auto' }, onchange: (e) => go(`#/case/${c.id}/report/${date}/v${e.target.value}`) },
+    all.map((x) => h('option', { value: x.version, selected: x.version === rep.version }, `第 ${x.version} 版（${x.status === 'signed' ? '已簽' : '草稿'}）`))) : null;
+  const amt = (x) => (x ? `${Number(x).toLocaleString('zh-TW')} 元` : '未填');
+  const headInfo = h('section', { class: 'card small' },
+    h('div', { class: 'grid2' },
+      h('div', {}, `表報編號：${header.reportNo}`), h('div', {}, `契約工期：${header.contractDays} 天`),
+      h('div', {}, `開工：${header.startDate}`), h('div', {}, `預定完工：${header.plannedEndDate || '—'}`),
+      h('div', {}, `實際完工：${header.actualEndDate || '—'}`), h('div', {}, `契約變更 ${header.changeCount} 次｜展延 ${header.extension} 天`),
+      h('div', {}, `原契約：${amt(header.contractAmount)}`), h('div', {}, `變更後：${header.changedContractAmount ? amt(header.changedContractAmount) : '—'}`)),
+    rep.status === 'draft' ? h('div', { class: 'muted' }, '表頭依案件設定即時計算，簽名時固定。金額、實際完工日期請到「案件設定」→「監造報表用」填寫。') : null);
+  const exportBtns = h('div', { class: 'row gap' },
+    h('button', { class: 'btn', onclick: () => exportReport(c, rep, header, 'docx') }, '輸出 Word'),
+    h('button', { class: 'btn btn-primary', onclick: () => exportReport(c, rep, header, 'pdf') }, rep.status === 'signed' ? '輸出 PDF' : 'PDF 預覽'));
+  const diaryLink = dv ? h('a', { href: `#/case/${c.id}/day/${date}`, class: 'small' }, `查看施工日誌（第 ${dv.version} 版，${M.STATUS_LABEL[dv.status]}）`) : h('span', { class: 'small muted' }, '這一天沒有施工日誌');
+
+  if (rep.status === 'signed' || !isLatest) {
+    const d = rep.data;
+    const block = (label, text) => h('section', { class: 'card' }, h('h2', {}, label), h('p', { class: 'pre' }, text || '—'));
+    return page(`監造報表 ${date}（${M.weekday(date)}）`,
+      h('div', { class: 'row gap wrap' }, statusChip(rep.status === 'signed' ? 'approved' : 'draft', rep.status === 'signed' ? '已簽名定稿' : '草稿'), h('span', {}, `第 ${rep.version} 版`), verSel),
+      !isLatest ? h('div', { class: 'info small' }, '這是舊版本。') : null,
+      changed ? h('div', { class: 'warn' }, `施工日誌在報表簽名後有變動（目前第 ${dv.version} 版，${M.STATUS_LABEL[dv.status]}），請確認報表內容是否需要修改。`) : null,
+      diaryLink, headInfo,
+      h('section', { class: 'card small' }, `天氣：上午 ${d.weatherAM}／下午 ${d.weatherPM}｜填報日期 ${d.fillDate}｜預定進度 ${d.plannedProgress || '—'}%｜實際進度 ${d.actualProgress || '—'}%`),
+      block(RP.REPORT_SECTIONS[0].label, d.s1), block(RP.REPORT_SECTIONS[1].label, d.s2), block(RP.REPORT_SECTIONS[2].label, d.s3),
+      block('四、督導工地職業安全衛生事項', `（一）施工前檢查事項：${d.s4a || '—'}\n（二）${d.s4b || '—'}`),
+      block(RP.REPORT_SECTIONS[4].label, d.s5),
+      rep.signature ? h('section', { class: 'card' }, h('h2', {}, '監造單位簽章'), h('img', { class: 'sig', src: rep.signature.image, alt: '簽名' }),
+        h('div', { class: 'small muted' }, `${rep.signature.signer}｜簽署時間 ${new Date(rep.signature.signedAt).toLocaleString('zh-TW', { hour12: false })}`)) : null,
+      h('div', { class: 'row gap sticky-actions' },
+        isLatest && rep.status === 'signed' ? h('button', { class: 'btn', onclick: async () => {
+          if (!(await confirmBox('升版修改', `會建立第 ${rep.version + 1} 版草稿，第 ${rep.version} 版保留。`, '升版'))) return;
+          await S.reviseReport(c, date); render();
+        } }, '升版修改') : null,
+        exportBtns));
+  }
+
+  // ---- 草稿編輯 ----
+  const data = rep.data;
+  let timer;
+  let closed = false;
+  const save = async (silent) => {
+    clearTimeout(timer);
+    if (closed) return false;
+    try { await S.saveReport(rep); if (!silent) toast('已儲存'); return true; } catch (e) { toast(e.message, 'error'); return false; }
+  };
+  const changedFn = () => { clearTimeout(timer); timer = setTimeout(() => save(true), 1200); };
+  window.addEventListener('hashchange', async function leave() {
+    window.removeEventListener('hashchange', leave);
+    if (!closed) await save(true);
+    closed = true;
+  });
+  const input = (key, attrs = {}) => {
+    const el = h(attrs.tag || 'input', { class: 'input', ...attrs, tag: undefined, value: data[key] ?? '' });
+    el.addEventListener('input', () => { data[key] = el.value; changedFn(); });
+    return el;
+  };
+  const weatherOpts = ['晴', '陰', '雨', '颱風', '其他'];
+  const wsel = (key) => h('select', { class: 'input', onchange: (e) => { data[key] = e.target.value; changedFn(); } },
+    [...new Set([...weatherOpts, data[key]].filter(Boolean))].map((w) => h('option', { selected: data[key] === w }, w)));
+  const area = (key, label) => {
+    const ta = input(key, { tag: 'textarea', rows: key === 's1' || key === 's5' ? 5 : 3 });
+    return h('section', { class: 'card' }, h('h2', {}, label), ta,
+      h('button', { class: 'btn btn-small', onclick: () => {
+        ta.value = ta.value.trim() ? `${ta.value.trim()}\n${RP.SEE_DIARY}` : RP.SEE_DIARY;
+        data[key] = ta.value; changedFn();
+      } }, '填入「參詳施工日誌」'));
+  };
+  const s4a = h('div', { class: 'row gap' }, ['完成', '未完成'].map((o) =>
+    h('label', { class: 'check' }, h('input', { type: 'radio', name: 's4a', checked: data.s4a === o, onchange: () => { data.s4a = o; changedFn(); } }), o)));
+  return page(`監造報表 ${date}（${M.weekday(date)}）`,
+    h('div', { class: 'row gap wrap' }, statusChip('draft', rep.version > 1 ? '修改中' : '草稿'), h('span', {}, `第 ${rep.version} 版`), verSel),
+    changed ? h('div', { class: 'warn' }, `施工日誌在報表建立後有變動（目前第 ${dv.version} 版，${M.STATUS_LABEL[dv.status]}）。`) : null,
+    h('div', { class: 'row gap wrap' }, diaryLink,
+      dv ? h('button', { class: 'btn btn-small', onclick: async () => {
+        if (!(await confirmBox('重新帶入施工日誌', '會用施工日誌的最新內容覆蓋：天氣、進度、一、四（一）、五。二、三、四（二）不變。', '帶入'))) return;
+        clearTimeout(timer);
+        await S.refillReport(c, rep); toast('已帶入'); render();
+      } }, '重新帶入施工日誌') : null),
+    headInfo,
+    h('section', { class: 'card' }, h('div', { class: 'grid2' },
+      h('label', {}, '天氣（上午）', wsel('weatherAM')), h('label', {}, '天氣（下午）', wsel('weatherPM')),
+      h('label', {}, '填報日期', input('fillDate', { type: 'date' })), h('span', {}),
+      h('label', {}, '預定進度 %', input('plannedProgress', { type: 'number', inputmode: 'decimal' })),
+      h('label', {}, '實際進度 %', input('actualProgress', { type: 'number', inputmode: 'decimal' })))),
+    area('s1', RP.REPORT_SECTIONS[0].label),
+    area('s2', RP.REPORT_SECTIONS[1].label),
+    area('s3', RP.REPORT_SECTIONS[2].label),
+    h('section', { class: 'card' }, h('h2', {}, '四、督導工地職業安全衛生事項'),
+      h('label', {}, '（一）施工廠商施工前檢查事項辦理情形'), s4a,
+      h('label', {}, '（二）其他工地安全衛生督導事項'), input('s4b', { tag: 'textarea', rows: 3 })),
+    area('s5', RP.REPORT_SECTIONS[4].label),
+    h('div', { class: 'row gap sticky-actions' },
+      h('button', { class: 'btn', onclick: () => save(false) }, '儲存'),
+      h('button', { class: 'btn', onclick: async () => { if (await save(true)) exportReport(c, rep, RP.reportHeader(c, await S.versionsOf(c.id), date), 'pdf'); } }, 'PDF 預覽'),
+      h('button', { class: 'btn btn-primary', onclick: async () => {
+        if (!(await save(true))) return;
+        const empty = RP.REPORT_SECTIONS.filter((x) => !String(data[x.key] || '').trim()).map((x) => x.label.slice(0, 2));
+        if (empty.length && !(await confirmBox('有欄位空白', `${empty.join('、')} 空白，仍要簽名嗎？（可按「填入參詳施工日誌」）`, '仍要簽名'))) return;
+        const sig = await signaturePad('監造簽名', `${date} 監造報表第 ${rep.version} 版；簽名後鎖定，要修改需升版`);
+        if (!sig) return;
+        try { clearTimeout(timer); closed = true; await S.signReport(c, date, sig); toast('已簽名定稿'); render(); } catch (e) { closed = false; toast(e.message, 'error'); }
+      } }, '簽名定稿')));
+}
+
+async function exportReport(c, rep, header, kind) {
+  try {
+    toast('產生中…');
+    const isPdf = kind === 'pdf';
+    const { bytes, name } = await (isPdf ? buildReportPdf : buildReportDocx)(c, rep, header);
+    const type = isPdf ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    await shareOrDownload(new Blob([bytes], { type }), name);
+  } catch (e) { console.error(e); toast(e.message, 'error'); }
+}
+
 async function exportDoc(c, all, v, kind) {
   const isPdf = kind === 'pdf';
   const choice = await modal(isPdf ? '輸出 PDF' : '輸出 Word', h('div', {},
@@ -1230,6 +1405,14 @@ function buildReviewForm(c, v) {
     try {
       await S.review(c, v.id, { sections: res, overall, comment: comment.value.trim(), stopCountsInDuration: isStop && c.durationType === 'working' ? counts.value === 'yes' : (isStop ? true : null) }, sig);
       toast(overall === 'approved' ? '已同意' : '已退回');
+      const reps = await S.reportsOf(c.id);
+      const has = reps.find((r) => r.date === v.date);
+      if (!has && await confirmBox('監造報表', `要產生 ${v.date} 的監造報表草稿嗎？（會帶入這份施工日誌與審核意見）`, '產生')) {
+        await S.createReport(c, v.date);
+        go(`#/case/${c.id}/report/${v.date}`);
+        return;
+      }
+      if (has && has.status === 'draft') toast('這一天已有監造報表草稿，可到報表按「重新帶入施工日誌」');
       render();
     } catch (e) { toast(e.message, 'error'); }
   };
