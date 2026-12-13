@@ -2,6 +2,7 @@ import { db } from './db.js';
 import * as M from './model.js';
 import * as S from './services.js';
 import { buildLogPdf } from './pdf.js';
+import * as B from './boq.js';
 import { h, toast, modal, confirmBox, promptBox, signaturePad, shareOrDownload, pickFile, statusChip } from './ui.js';
 
 const app = document.getElementById('app');
@@ -14,6 +15,9 @@ const routes = [
   [/^#\/case\/new$/, () => viewCaseEdit(null)],
   [/^#\/case\/([^/]+)\/edit$/, (id) => viewCaseEdit(id)],
   [/^#\/case\/([^/]+)\/stop$/, (id) => viewStop(id)],
+  [/^#\/case\/([^/]+)\/boq$/, (id) => viewBoqImport(id)],
+  [/^#\/case\/([^/]+)\/items$/, (id) => viewItemSelect(id)],
+  [/^#\/case\/([^/]+)\/change$/, (id) => viewChange(id)],
   [/^#\/case\/([^/]+)\/changes$/, (id) => viewChanges(id)],
   [/^#\/case\/([^/]+)\/day\/(\d{4}-\d{2}-\d{2})(?:\/v(\d+))?$/, (id, d, v) => viewDay(id, d, v ? Number(v) : null)],
   [/^#\/case\/([^/]+)$/, (id) => viewCase(id)],
@@ -249,26 +253,43 @@ async function viewCaseEdit(id) {
   // 工項清單
   const items = c.items.map((x) => ({ ...x }));
   const itemsBox = h('div', {});
+  const hasLogs = id ? (await S.versionsOf(c.id)).length > 0 : false;
+  const imported = items.some((x) => x.code);
   const drawItems = () => {
+    const vis = items.filter((x) => x.selected !== false);
+    const visIdx = vis.map((x) => items.indexOf(x));
     itemsBox.replaceChildren(
-      items.length ? h('div', { class: 'item-rows' }, items.map((it, i) => {
+      h('p', { class: 'small muted' }, `列入日誌 ${vis.length} 項${items.length > vis.length ? `／標單共 ${items.length} 項` : ''}${c.itemVersions?.length > 1 ? `｜第 ${c.itemVersions.length} 版（${c.itemVersions[c.itemVersions.length - 1].effectiveDate} 生效）` : ''}`),
+      vis.length ? h('div', { class: 'item-rows' }, vis.map((it, k) => {
+        const i = visIdx[k];
         const isUsed = used.has(it.id);
         return h('div', { class: 'item-row card' },
+          it.code ? h('div', { class: 'small muted' }, `${it.code}｜${it.sectionName || ''}`) : null,
           h('div', { class: 'row gap' },
             h('input', { class: 'input grow', value: it.name, placeholder: '工項名稱', oninput: (e) => { it.name = e.target.value; } }),
-            isUsed ? h('span', { class: 'small muted' }, '已使用') :
-              h('button', { class: 'btn btn-small btn-danger', onclick: () => { items.splice(i, 1); drawItems(); } }, '刪除')),
+            isUsed ? h('span', { class: 'small muted' }, '已使用') : it.code
+              ? h('button', { class: 'btn btn-small', onclick: () => { it.selected = false; drawItems(); } }, '不列入')
+              : h('button', { class: 'btn btn-small btn-danger', onclick: () => { items.splice(i, 1); drawItems(); } }, '刪除')),
           h('div', { class: 'row gap' },
             h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: it.lumpSum, onchange: (e) => { it.lumpSum = e.target.checked; if (it.lumpSum) { it.unit = '式'; it.contractQty = 1; } drawItems(); } }), '一式（填百分比）'),
             h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: it.specialty, onchange: (e) => { it.specialty = e.target.checked; } }), '營造業專業工程特定施工項目')),
           it.lumpSum ? null : h('div', { class: 'row gap' },
             h('input', { class: 'input', style: { width: '6em' }, value: it.unit, placeholder: '單位', oninput: (e) => { it.unit = e.target.value; } }),
             h('input', { class: 'input grow', type: 'number', inputmode: 'decimal', value: it.contractQty, placeholder: '契約數量', oninput: (e) => { it.contractQty = Number(e.target.value); } })),
-          h('div', { class: 'row gap' },
-            h('button', { class: 'btn btn-small', disabled: i === 0, onclick: () => { [items[i - 1], items[i]] = [items[i], items[i - 1]]; drawItems(); } }, '上移'),
-            h('button', { class: 'btn btn-small', disabled: i === items.length - 1, onclick: () => { [items[i + 1], items[i]] = [items[i], items[i + 1]]; drawItems(); } }, '下移')));
+          it.code ? null : h('div', { class: 'row gap' },
+            h('button', { class: 'btn btn-small', disabled: k === 0, onclick: () => { const j = visIdx[k - 1]; [items[j], items[i]] = [items[i], items[j]]; drawItems(); } }, '上移'),
+            h('button', { class: 'btn btn-small', disabled: k === vis.length - 1, onclick: () => { const j = visIdx[k + 1]; [items[j], items[i]] = [items[i], items[j]]; drawItems(); } }, '下移')));
       })) : h('p', { class: 'muted' }, '尚無工項'),
-      h('button', { class: 'btn', onclick: () => { items.push({ id: M.uid(), name: '', unit: '', contractQty: '', lumpSum: false, specialty: false }); drawItems(); } }, '＋ 新增工項'));
+      h('div', { class: 'row gap wrap' },
+        h('button', { class: 'btn', onclick: () => { items.push({ id: M.uid(), name: '', unit: '', contractQty: '', lumpSum: false, specialty: false, selected: true }); drawItems(); } }, '＋ 手動新增'),
+        hasLogs ? null : h('button', { class: 'btn', onclick: () => saveAndGo('boq') }, '匯入標單（Excel）'),
+        imported ? h('button', { class: 'btn', onclick: () => saveAndGo('items') }, '選擇列入日誌的工項') : null,
+        hasLogs ? h('button', { class: 'btn', onclick: () => saveAndGo('change') }, '變更設計換版') : null));
+  };
+  const saveAndGo = async (where) => {
+    collect();
+    await S.saveCase(c);
+    go(`#/case/${c.id}/${where}`);
   };
   drawItems();
 
@@ -368,6 +389,241 @@ async function usedIds(caseId) {
   return s;
 }
 
+// ---------- 標單匯入／工項勾選／變更設計（監造） ----------
+async function loadXlsx() {
+  if (globalThis.XLSX) return globalThis.XLSX;
+  await new Promise((resolve, reject) => {
+    const sc = h('script', { src: 'js/vendor/xlsx.full.min.js' });
+    sc.onload = resolve;
+    sc.onerror = () => reject(new Error('Excel 讀取程式載入失敗，請連網後再試'));
+    document.head.append(sc);
+  });
+  return globalThis.XLSX;
+}
+
+// 選檔並解析標單；找不到表頭時讓使用者指定欄位
+async function pickBoq() {
+  const f = await pickFile('.xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  if (!f) return null;
+  const XLSX = await loadXlsx();
+  let wb;
+  try {
+    wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+  } catch {
+    toast('無法讀取這個 Excel 檔', 'error');
+    return null;
+  }
+  const sheets = wb.SheetNames.map((n) => ({ name: n, rows: XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '', raw: true }) }));
+  const ordered = [...sheets.filter((x) => x.name.includes('詳細')), ...sheets.filter((x) => !x.name.includes('詳細'))];
+  for (const sh of ordered) {
+    const r = B.parseBoq(sh.rows);
+    if (r.ok && r.items.length) return { ...r, sheet: sh.name, file: f.name, projectName: B.findProjectName(sh.rows) };
+  }
+  // 手動指定欄位
+  const sheetSel = h('select', { class: 'input' }, sheets.map((x, i) => h('option', { value: i }, x.name)));
+  const letters = Array.from({ length: 12 }, (_, i) => B.colLetter(i));
+  const colSel = (def) => h('select', { class: 'input' }, letters.map((l, i) => h('option', { value: i, selected: i === def }, l)));
+  const cCode = colSel(0), cName = colSel(1), cUnit = colSel(2), cQty = colSel(3);
+  const startRow = h('input', { class: 'input', type: 'number', value: 1, min: 1 });
+  const ok = await modal('指定欄位', h('div', {},
+    h('p', { class: 'small' }, '找不到「項次、項目及說明、單位、數量」表頭，請指定：'),
+    h('label', {}, '工作表'), sheetSel,
+    h('label', {}, '表頭在第幾列'), startRow,
+    h('div', { class: 'grid2' }, h('label', {}, '項次欄', cCode), h('label', {}, '名稱欄', cName), h('label', {}, '單位欄', cUnit), h('label', {}, '數量欄', cQty))),
+  [{ label: '取消', value: false }, { label: '解析', value: true, class: 'btn-primary' }]);
+  if (!ok) return null;
+  const sh = sheets[Number(sheetSel.value)];
+  const r = B.parseBoq(sh.rows, { headerRow: Number(startRow.value) - 1, cols: { code: +cCode.value, name: +cName.value, unit: +cUnit.value, qty: +cQty.value } });
+  if (!r.ok || !r.items.length) { toast('仍然解析不到工項，請確認欄位', 'error'); return null; }
+  return { ...r, sheet: sh.name, file: f.name, projectName: B.findProjectName(sh.rows) };
+}
+
+// 依大項分組的勾選清單。entries: [{ key, code, name, unit, qty, sectionCode, sectionName, checked, locked, note }]
+function selectionList(entries) {
+  const search = h('input', { class: 'input', placeholder: '搜尋項次或名稱' });
+  const counter = h('span', { class: 'small' });
+  const groups = new Map();
+  for (const e of entries) {
+    const k = e.sectionCode || '其他';
+    if (!groups.has(k)) groups.set(k, { name: e.sectionName || '手動新增', list: [] });
+    groups.get(k).list.push(e);
+  }
+  const updateCount = () => { counter.textContent = `已勾選 ${entries.filter((e) => e.checked).length}／${entries.length} 項`; };
+  const blocks = [...groups.entries()].map(([code, g]) => {
+    const head = h('input', { type: 'checkbox' });
+    const sync = () => {
+      const n = g.list.filter((e) => e.checked).length;
+      head.checked = n === g.list.length;
+      head.indeterminate = n > 0 && n < g.list.length;
+      cnt.textContent = `${n}／${g.list.length}`;
+    };
+    const cnt = h('span', { class: 'small muted' });
+    const rows = g.list.map((e) => {
+      const cb = h('input', { type: 'checkbox', checked: e.checked, disabled: e.locked, onchange: () => { e.checked = cb.checked; sync(); updateCount(); } });
+      e.cb = cb;
+      e.el = h('label', { class: 'check block sel-row' }, cb,
+        h('span', { class: 'grow' }, h('span', { class: 'small muted' }, e.code ? e.code + ' ' : ''), e.name,
+          h('span', { class: 'small muted' }, `（${e.unit} ${e.qty}）`), e.locked ? h('span', { class: 'small warn-text' }, ' 已使用') : null,
+          e.note ? h('span', { class: 'small warn-text' }, ' ' + e.note) : null));
+      return e.el;
+    });
+    head.addEventListener('change', () => {
+      for (const e of g.list) if (!e.locked) { e.checked = head.checked; e.cb.checked = head.checked; }
+      sync(); updateCount();
+    });
+    sync();
+    const det = h('details', { class: 'card' }, h('summary', {}, h('span', { onclick: (ev) => ev.stopPropagation() }, head), ` ${code} ${g.name} `, cnt), rows);
+    return { det, g };
+  });
+  search.addEventListener('input', () => {
+    const q = search.value.trim();
+    for (const { det, g } of blocks) {
+      let any = false;
+      for (const e of g.list) {
+        const hit = !q || (e.code + e.name).includes(q);
+        e.el.style.display = hit ? '' : 'none';
+        any = any || hit;
+      }
+      det.style.display = any ? '' : 'none';
+      if (q && any) det.open = true;
+    }
+  });
+  updateCount();
+  return h('div', {}, search, h('div', { class: 'row gap' }, counter), blocks.map((b) => b.det));
+}
+
+async function requireSupCase(id) {
+  if (!(state.mode === 'supervisor' && state.unlocked)) throw new Error('需要監造模式');
+  const c = await guardCase(id);
+  if (c.role !== 'supervisor') throw new Error('只有監造可以修改工項');
+  return c;
+}
+
+async function viewBoqImport(id) {
+  const c = await requireSupCase(id);
+  if ((await S.versionsOf(c.id)).length) throw new Error('已有日誌，請改用「變更設計換版」');
+  const box = h('div', {});
+  const start = async () => {
+    const r = await pickBoq();
+    if (!r) return;
+    const entries = r.items.map((b, i) => ({ key: i, ...b, checked: b.defaultSelected }));
+    box.replaceChildren(...[
+      h('div', { class: 'info small' }, `${r.file}｜工作表「${r.sheet}」｜${r.projectName}`, h('br'),
+        `共 ${r.items.length} 項（已排除非發包項目 ${r.excludedCount} 項）；職安衛、品管、利潤、保險、稅等預設不勾。`),
+      r.projectName && c.name && r.projectName !== c.name ? h('div', { class: 'warn small' }, `標單工程名稱與案件不同：「${r.projectName}」`) : null,
+      selectionList(entries),
+      h('div', { class: 'row gap sticky-actions' },
+        h('button', { class: 'btn', onclick: start }, '重選檔案'),
+        h('button', { class: 'btn btn-primary', onclick: async () => {
+          if (c.items.length && !(await confirmBox('取代工項', `會取代目前的 ${c.items.length} 個工項，確定嗎？`, '取代'))) return;
+          const items = r.items.map((b, i) => B.toCaseItem(b, M.uid(), entries[i].checked));
+          c.items = items;
+          c.itemVersions = [{ no: 1, effectiveDate: '', docNo: '', source: r.file, importedAt: new Date().toISOString(), items }];
+          if (!c.name && r.projectName) c.name = r.projectName;
+          await S.saveCase(c);
+          toast(`已匯入 ${items.length} 項，列入日誌 ${items.filter((x) => x.selected).length} 項`);
+          go(`#/case/${c.id}/edit`);
+        } }, '套用'))].filter(Boolean));
+  };
+  box.append(h('p', { class: 'small muted' }, '支援 PCCES 匯出的 Excel（.xls／.xlsx）詳細表。請用契約（決標）版本。'),
+    h('button', { class: 'btn btn-primary', onclick: start }, '選擇 Excel 檔'));
+  return page('匯入標單', box);
+}
+
+async function viewItemSelect(id) {
+  const c = await requireSupCase(id);
+  const used = await usedIds(c.id);
+  const entries = c.items.map((it) => ({ key: it.id, code: it.code || '', name: it.name, unit: it.unit, qty: it.contractQty,
+    sectionCode: it.sectionCode, sectionName: it.sectionName, checked: it.selected !== false, locked: used.has(it.id) && it.selected !== false }));
+  return page('選擇列入日誌的工項',
+    h('p', { class: 'small muted' }, '只有勾選的工項會出現在每日日誌與 PDF。已在日誌填過數量的工項不能取消。'),
+    selectionList(entries),
+    h('div', { class: 'row gap sticky-actions' },
+      h('button', { class: 'btn btn-primary', onclick: async () => {
+        c.items.forEach((it, i) => { it.selected = entries[i].checked; });
+        await S.saveCase(c);
+        toast('已更新；記得到案件設定「升版並產生設定包」');
+        go(`#/case/${c.id}/edit`);
+      } }, '儲存')));
+}
+
+async function viewChange(id) {
+  const c = await requireSupCase(id);
+  const all = await S.versionsOf(c.id);
+  const lastEff = (c.itemVersions || []).reduce((m, v) => (v.effectiveDate > m ? v.effectiveDate : m), c.startDate);
+  const eff = h('input', { class: 'input', type: 'date', min: M.addDays(lastEff, 1) });
+  const doc = h('input', { class: 'input', placeholder: '例：屏府○○字第○○號' });
+  const box = h('div', {});
+  const start = async () => {
+    if (!eff.value || eff.value <= lastEff) { toast(`請先填變更生效日（須晚於 ${lastEff}）`, 'error'); return; }
+    if (!doc.value.trim()) { toast('請填核定文號', 'error'); return; }
+    const r = await pickBoq();
+    if (!r) return;
+    const old = c.items;
+    const { pairs, unmatchedOld, unmatchedNew } = B.matchVersions(old, r.items);
+    const used = await usedIds(c.id);
+    const oldSel = unmatchedOld.filter((o) => o.selected !== false || used.has(o.id));
+    const label = (b) => `${b.code} ${b.name}（${b.unit} ${b.qty}）`;
+    const manual = new Map();
+    const selects = oldSel.map((o) => {
+      const sel = h('select', { class: 'input', onchange: () => { manual.set(o.id, sel.value === '' ? null : Number(sel.value)); drawNew(); } },
+        h('option', { value: '' }, '（已刪除，不再列入）'),
+        unmatchedNew.map((i) => h('option', { value: i }, label(r.items[i]))));
+      return h('div', { class: 'line' }, h('div', {}, h('b', {}, o.code || '手動'), ' ', o.name, h('span', { class: 'small muted' }, `（${o.unit} ${o.contractQty}）`),
+        used.has(o.id) ? h('span', { class: 'small warn-text' }, ' 已有累計') : null), sel);
+    });
+    const changed = [...pairs.entries()].map(([oid, i]) => [old.find((o) => o.id === oid), r.items[i]])
+      .filter(([o, n]) => Number(o.contractQty) !== Number(n.lumpSum ? 1 : n.qty) || o.name !== n.name);
+    const newBox = h('div', {});
+    let newEntries = [];
+    const drawNew = () => {
+      const taken = new Set([...manual.values()].filter((x) => x !== null));
+      const prev = new Map(newEntries.map((e) => [e.key, e.checked]));
+      newEntries = unmatchedNew.filter((i) => !taken.has(i)).map((i) => ({ key: i, ...r.items[i], checked: prev.has(i) ? prev.get(i) : r.items[i].defaultSelected, note: '新增' }));
+      newBox.replaceChildren(newEntries.length ? selectionList(newEntries) : h('p', { class: 'muted small' }, '沒有新增工項'));
+    };
+    drawNew();
+    const afterEff = all.filter((v) => v.date >= eff.value);
+    box.replaceChildren(...[
+      h('div', { class: 'info small' }, `${r.file}｜共 ${r.items.length} 項；自動配對 ${pairs.size} 項。生效日 ${eff.value} 起改用新版。`),
+      afterEff.length ? h('div', { class: 'warn small' }, `生效日之後已有 ${new Set(afterEff.map((v) => v.date)).size} 天日誌，這些日誌會改列新版工項與契約數量（已填的數量與累計不變）。`) : null,
+      h('section', { class: 'card' }, h('h2', {}, `舊工項未配對（${oldSel.length}）`),
+        oldSel.length ? [h('p', { class: 'small muted' }, '請指定新版對應項目，累計會接續；不指定視為刪除。'), selects] : h('p', { class: 'small muted' }, '全部已自動配對')),
+      h('details', { class: 'card' }, h('summary', {}, `已配對且數量或名稱有變（${changed.length}）`),
+        h('table', { class: 'tbl small' }, h('tbody', {}, changed.map(([o, n]) => h('tr', {}, h('td', {}, n.code), h('td', {}, n.name), h('td', { class: 'num' }, `${o.contractQty} → ${n.lumpSum ? 1 : n.qty}`)))))),
+      h('section', { class: 'card' }, h('h2', {}, '新版新增工項'), h('p', { class: 'small muted' }, '勾選要列入日誌的新增工項。'), newBox),
+      h('div', { class: 'row gap sticky-actions' },
+        h('button', { class: 'btn btn-primary', onclick: async () => {
+          const chosen = [...manual.values()].filter((x) => x !== null);
+          if (new Set(chosen).size !== chosen.length) { toast('有兩個舊工項指定到同一個新項目', 'error'); return; }
+          const lostUsed = oldSel.filter((o) => used.has(o.id) && (manual.get(o.id) ?? null) === null);
+          if (lostUsed.length && !(await confirmBox('有累計的工項被刪除', `${lostUsed.map((o) => o.name).join('、')} 已有累計，刪除後生效日起不再列入日誌，確定嗎？`, '確定'))) return;
+          const idOf = new Map();
+          for (const [oid, i] of pairs) idOf.set(i, old.find((o) => o.id === oid));
+          for (const [oid, i] of manual) if (i !== null) idOf.set(i, old.find((o) => o.id === oid));
+          const newSel = new Map(newEntries.map((e) => [e.key, e.checked]));
+          const items = r.items.map((b, i) => {
+            const o = idOf.get(i);
+            if (o) return { ...B.toCaseItem(b, o.id, o.selected !== false || used.has(o.id)), specialty: !!o.specialty };
+            return B.toCaseItem(b, M.uid(), !!newSel.get(i));
+          });
+          if (!c.itemVersions || !c.itemVersions.length) c.itemVersions = [{ no: 1, effectiveDate: '', docNo: '', source: '手動', items: c.items }];
+          c.itemVersions.push({ no: c.itemVersions.length + 1, effectiveDate: eff.value, docNo: doc.value.trim(), source: r.file, importedAt: new Date().toISOString(), items });
+          c.items = items;
+          await S.saveCase(c);
+          await S.refreshRecalc(c);
+          toast(`已換成第 ${c.itemVersions.length} 版工項`);
+          go(`#/case/${c.id}/edit`);
+        } }, '確認換版'))].filter(Boolean));
+  };
+  return page('變更設計換版',
+    h('section', { class: 'card' },
+      h('div', { class: 'field' }, h('label', {}, '變更生效日'), eff),
+      h('div', { class: 'field' }, h('label', {}, '核定文號'), doc),
+      h('button', { class: 'btn btn-primary', onclick: start }, '選擇新版 Excel 檔')),
+    box);
+}
+
 // ---------- 案件首頁（每日清單） ----------
 async function viewCase(id) {
   const c = await guardCase(id);
@@ -432,7 +688,7 @@ async function viewCase(id) {
       h('summary', {}, '工項累計'),
       h('table', { class: 'tbl' },
         h('thead', {}, h('tr', {}, h('th', {}, '項目'), h('th', {}, '契約'), h('th', {}, '累計'), h('th', {}, '%'))),
-        h('tbody', {}, c.items.map((it) => {
+        h('tbody', {}, M.logItems(c, today).map((it) => {
           const q = cum.items[it.id] || 0;
           const pct = it.lumpSum ? q : (it.contractQty ? (q / it.contractQty) * 100 : 0);
           return h('tr', {}, h('td', {}, it.name), h('td', { class: 'num' }, it.lumpSum ? '1式' : `${it.contractQty} ${it.unit}`),
@@ -544,7 +800,8 @@ function cumBefore(c, all, date) {
 async function dayEditor(c, all, date, latest) {
   const today = M.localToday();
   const base = latest ? structuredClone(latest.data) : M.emptyLogData(c, date);
-  const data = S.normalizeData(c, base);
+  const data = S.normalizeData(c, base, date);
+  const dayItems = M.logItems(c, date);
   const prev = cumBefore(c, all, date);
   const prevLatest = M.latestByDate(all.filter((v) => v.date < date));
   const isRevision = latest && latest.status === 'returned';
@@ -583,7 +840,7 @@ async function dayEditor(c, all, date, latest) {
     weatherOpts.map((w) => h('option', { selected: data[key] === w }, w)));
 
   // 一、施工項目
-  const itemRows = c.items.map((it) => {
+  const itemRows = dayItems.map((it) => {
     const r = data.items.find((x) => x.itemId === it.id);
     const cumCell = h('span', { class: 'num' });
     const upd = () => { const q = Math.round(((prev.items[it.id] || 0) + M.num(r.today)) * 10000) / 10000; cumCell.textContent = it.lumpSum ? `${q}%` : `${q}`; cumCell.classList.toggle('over', it.lumpSum ? q > 100 : q > it.contractQty); };
@@ -701,8 +958,8 @@ async function dayEditor(c, all, date, latest) {
         h('label', {}, '預定進度 %', bind(data, 'plannedProgress', { type: 'number', inputmode: 'decimal' })),
         h('label', {}, '實際進度 %', bind(data, 'actualProgress', { type: 'number', inputmode: 'decimal' })))),
     W(h('section', { class: 'card' }, h('h2', {}, '一、施工項目'),
-      itemRows.filter((_, i) => !c.items[i].specialty),
-      c.items.some((i) => i.specialty) ? [h('h3', {}, '營造業專業工程特定施工項目'), itemRows.filter((_, i) => c.items[i].specialty)] : null)),
+      itemRows.filter((_, i) => !dayItems[i].specialty),
+      dayItems.some((i) => i.specialty) ? [h('h3', {}, '營造業專業工程特定施工項目'), itemRows.filter((_, i) => dayItems[i].specialty)] : null)),
     W(c.materials.length ? h('section', { class: 'card' }, h('h2', {}, '二、材料'), matRows) : h('section', { class: 'card' }, h('h2', {}, '二、材料'), h('p', { class: 'muted small' }, '案件設定沒有材料項目'))),
     W(h('section', { class: 'card' }, h('h2', {}, '三、人員'), listEditor(data.workers, c.workerPresets, prev.workers, '工別'),
       h('h2', {}, '機具'), listEditor(data.equipment, c.equipmentPresets, prev.equipment, '機具'))),
@@ -765,7 +1022,7 @@ async function dayViewer(c, all, date, v, ofDay) {
         d.type === 'stop' && v.stopCountsInDuration !== null ? h('div', {}, `停工日${v.stopCountsInDuration ? '計入' : '不計入'}工期`) : null)),
     d.type === 'stop' ? null : [
       h('section', { class: 'card' }, h('h2', {}, '一、施工項目'),
-        tbl(['項目', '單位', '契約', '本日', '累計', '備註'], c.items.map((it) => {
+        tbl(['項目', '單位', '契約', '本日', '累計', '備註'], M.logItems(c, date).map((it) => {
           const r = d.items.find((x) => x.itemId === it.id) || {};
           return h('tr', {}, h('td', {}, it.name, it.specialty ? '（專）' : ''), h('td', {}, it.lumpSum ? '式' : it.unit), h('td', { class: 'num' }, it.lumpSum ? 1 : it.contractQty),
             h('td', { class: 'num' }, r.today ? (it.lumpSum ? r.today + '%' : r.today) : ''), h('td', { class: 'num' }, (cur.items[it.id] ?? 0) + (it.lumpSum ? '%' : '')), h('td', {}, r.remark || ''));

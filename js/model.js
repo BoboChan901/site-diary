@@ -1,6 +1,6 @@
 // 施工日誌：資料模型與規則（純邏輯，不碰畫面與儲存，方便測試與日後改接主機）
 export const SCHEMA_VERSION = 1;
-export const APP_VERSION = '0.2.0';
+export const APP_VERSION = '0.3.0';
 
 export const FORMATS = {
   B144: { code: 'B144', label: '建築物施工日誌（B14-4，內政部）' },
@@ -117,7 +117,8 @@ export function newCase(fields) {
     approvedDuration: 0, // 附表四 核定工期（天）
     durationType: 'calendar', // calendar 日曆天｜working 工作天
     extensions: [], // {id, days, docNo, effectiveDate}
-    items: [], // {id, name, unit, contractQty, lumpSum, specialty}
+    items: [], // 目前版本工項 {id, code, name, unit, contractQty, lumpSum, specialty, selected}
+    itemVersions: [], // 變更設計歷次版本 {no, effectiveDate, docNo, source, items}
     materials: [], // {id, name, unit, contractQty}
     workerPresets: [...WORKER_PRESETS],
     equipmentPresets: [...EQUIPMENT_PRESETS],
@@ -142,12 +143,39 @@ export function validateCase(c) {
   } else if (!(c.approvedDuration > 0)) {
     errs.push('核定工期未填');
   }
-  if (!c.items.length) errs.push('至少要有一個施工項目');
-  for (const it of c.items) {
+  const sel = c.items.filter((i) => i.selected !== false);
+  if (!sel.length) errs.push('至少要勾選一個列入日誌的施工項目');
+  for (const it of sel) {
     if (!it.name.trim()) errs.push('有施工項目沒有名稱');
     if (!it.lumpSum && !(Number(it.contractQty) > 0)) errs.push(`「${it.name}」契約數量未填`);
   }
   return errs;
+}
+
+// ---------- 工項版本（變更設計） ----------
+// 某天適用的工項版本：生效日（含）之後用新版
+export function itemVersionFor(c, date) {
+  const vs = c.itemVersions || [];
+  let pick = null;
+  for (const v of vs) if (!v.effectiveDate || !date || v.effectiveDate <= date) pick = v;
+  return pick;
+}
+// 某天列入日誌的工項
+export function logItems(c, date) {
+  const v = itemVersionFor(c, date);
+  return (v ? v.items : c.items).filter((i) => i.selected !== false);
+}
+// 所有版本出現過的工項（同一 id 取最新）
+export function allItems(c) {
+  const m = new Map();
+  for (const v of c.itemVersions || []) for (const i of v.items) m.set(i.id, i);
+  for (const i of c.items) m.set(i.id, i);
+  return [...m.values()];
+}
+// 目前版本工項同步回版本紀錄
+export function syncItemVersion(c) {
+  if (c.itemVersions && c.itemVersions.length) c.itemVersions[c.itemVersions.length - 1].items = c.items;
+  return c;
 }
 
 // ---------- 日誌版本 ----------
@@ -160,7 +188,7 @@ export function emptyLogData(c, date) {
     fillDate: date,
     plannedProgress: '',
     actualProgress: '',
-    items: c.items.map((it) => ({ itemId: it.id, today: '', remark: '' })),
+    items: logItems(c, date).map((it) => ({ itemId: it.id, today: '', remark: '' })),
     materials: c.materials.map((m) => ({ materialId: m.id, today: '', remark: '' })),
     workers: [], // {name, today}
     equipment: [], // {name, today}
@@ -275,7 +303,7 @@ export function cumulativeForDay(c, versions, date, data) {
   const all = computeCumulative(c, versions, date);
   const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj[k] || 0]));
   return {
-    items: pick(all.items, c.items.map((i) => i.id)),
+    items: pick(all.items, logItems(c, date).map((i) => i.id)),
     materials: pick(all.materials, c.materials.map((m) => m.id)),
     workers: pick(all.workers, (data.workers || []).map((w) => w.name).filter(Boolean)),
     equipment: pick(all.equipment, (data.equipment || []).map((w) => w.name).filter(Boolean)),
@@ -337,7 +365,7 @@ export function fieldLabel(c, data, path) {
     const [, group, idx, col] = m;
     const row = data?.[group]?.[Number(idx)];
     let name = `第${Number(idx) + 1}列`;
-    if (group === 'items') name = c.items.find((i) => i.id === row?.itemId)?.name || name;
+    if (group === 'items') name = allItems(c).find((i) => i.id === row?.itemId)?.name || name;
     if (group === 'materials') name = c.materials.find((i) => i.id === row?.materialId)?.name || name;
     if (group === 'workers' || group === 'equipment') name = row?.name || name;
     const g = { items: '施工項目', materials: '材料', workers: '工別', equipment: '機具' }[group];

@@ -78,12 +78,12 @@ try {
   await field(sup, '工地主任').fill('王工地');
   await field(sup, '開工日期').fill(d1);
   await field(sup, '核定工期').fill('120');
-  await sup.getByRole('button', { name: '＋ 新增工項' }).click();
+  await sup.getByRole('button', { name: '＋ 手動新增' }).click();
   const r1 = sup.locator('.item-row').nth(0);
   await r1.locator('input[placeholder=工項名稱]').fill('模板工程');
   await r1.locator('input[placeholder=單位]').fill('m2');
   await r1.locator('input[placeholder=契約數量]').fill('100');
-  await sup.getByRole('button', { name: '＋ 新增工項' }).click();
+  await sup.getByRole('button', { name: '＋ 手動新增' }).click();
   const r2 = sup.locator('.item-row').nth(1);
   await r2.locator('input[placeholder=工項名稱]').fill('假設工程');
   await r2.getByText('一式（填百分比）').click();

@@ -9,15 +9,22 @@
 - 附表四核定工期＝原工期＋展延＋不計工期天數（註 4）
 - 監造審核結果不印在施工日誌 PDF，留給之後的監造報表
 
+## 第二階段
+- 標單匯入：PCCES 匯出的 Excel 詳細表（自動找表頭，找不到時手動指定欄位；續行合併；子項名稱帶上層名稱；排除小計與非發包工程費；職安衛、品管、利潤、保險、稅預設不勾）
+- 勾選列入日誌的工項（依大項分組、可搜尋；已填過數量的工項不能取消）
+- 變更設計換版：輸入生效日與核定文號；先用「項次＋名稱」、再用「名稱＋單位」自動配對，配不到的由監造指定；累計接續；生效日前的日誌維持舊版工項與契約數量
+- PCCES XML 匯入：待樣本
+
 ## 檔案
 - `js/model.js` 資料格式與規則（純邏輯）
 - `js/db.js` 儲存層（IndexedDB；日後改接主機只換這層）
 - `js/services.js` 存檔、送出、審核、交換檔、備份
 - `js/pdf.js` PDF 版面
+- `js/boq.js` 標單解析與換版配對
 - `js/app.js` 畫面
 - `fonts/NotoSansTC-Regular.ttf` 思源黑體（SIL OFL 1.1 開源授權）
 - `sw.js` 離線快取（改程式時要改 `CACHE` 版本號）
 
 ## 測試
-    node --test tests/model.test.mjs   # 規則
-    node tests/e2e.mjs                 # 端對端（需 Playwright）
+    npm test                           # 規則、標單解析
+    npm run e2e                        # 端對端（需 Playwright）

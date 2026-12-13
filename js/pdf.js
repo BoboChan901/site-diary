@@ -246,8 +246,9 @@ export async function buildLogPdf(c, allVersions, v, opts = {}) {
   L.row([{ t: '一、依施工計畫書執行按圖施工概況（含約定之重要施工項目及完成數量等）：', f: 1 }]);
   L.onBreak = () => { L.row([{ t: '一、（續）', f: 1 }]); itemHead(); };
   itemHead();
-  const normal = c.items.filter((i) => !i.specialty);
-  const special = c.items.filter((i) => i.specialty);
+  const dayItems = M.logItems(c, v.date);
+  const normal = dayItems.filter((i) => !i.specialty);
+  const special = dayItems.filter((i) => i.specialty);
   normal.forEach((it) => itemRow(it, it.name));
   for (let i = normal.length; i < 2; i++) L.row(itemCols.map((f) => ({ t: '', f })));
   L.row([{ t: '營造業專業工程特定施工項目', f: itemCols[0], size: 8 }, ...itemCols.slice(1).map((f) => ({ t: '', f }))]);

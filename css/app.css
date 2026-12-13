@@ -98,3 +98,7 @@ details > summary { cursor: pointer; font-weight: bold; color: var(--c); }
 .toast.show { opacity: 1; transform: translateX(-50%); }
 .toast-error { background: var(--bad); }
 @media (max-width: 420px) { .grid2 { grid-template-columns: 1fr; } }
+
+.sel-row { align-items: flex-start; padding: 6px 0; border-top: 1px dashed var(--line); margin: 0; }
+.sel-row input { margin-top: 4px; }
+details.card > summary { display: flex; align-items: center; gap: 6px; }

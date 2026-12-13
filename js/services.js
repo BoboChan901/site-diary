@@ -17,6 +17,7 @@ export async function getCase(id) {
   return db.get('cases', id);
 }
 export async function saveCase(c) {
+  M.syncItemVersion(c);
   c.updatedAt = new Date().toISOString();
   await db.put('cases', c);
   return c;
@@ -29,8 +30,8 @@ export async function changesOf(caseId) {
 }
 
 // 確保日誌的列與案件工項同步（案件設定新增工項後）
-export function normalizeData(c, data) {
-  const items = c.items.map((it) => data.items.find((r) => r.itemId === it.id) || { itemId: it.id, today: '', remark: '' });
+export function normalizeData(c, data, date) {
+  const items = M.logItems(c, date).map((it) => data.items.find((r) => r.itemId === it.id) || { itemId: it.id, today: '', remark: '' });
   const materials = c.materials.map((m) => (data.materials || []).find((r) => r.materialId === m.id) || { materialId: m.id, today: '', remark: '' });
   return { ...data, items, materials };
 }
@@ -203,7 +204,7 @@ async function readZip(file) {
 
 const SETTINGS_FIELDS = ['format', 'name', 'shortName', 'contractor', 'owner', 'supervisorOrg', 'siteManager', 'permitWord', 'permitNo',
   'startDate', 'plannedEndDate', 'approvedDuration', 'durationType', 'extensions', 'items', 'materials',
-  'workerPresets', 'equipmentPresets', 'settingsVersion', 'lockedAt'];
+  'workerPresets', 'equipmentPresets', 'itemVersions', 'settingsVersion', 'lockedAt'];
 
 function pickSettings(c) {
   return Object.fromEntries(SETTINGS_FIELDS.map((k) => [k, c[k]]));
