@@ -1,8 +1,8 @@
 // 離線快取：程式更新時改 CACHE 版本號
-const CACHE = 'site-diary-v0.5.0';
+const CACHE = 'site-diary-v0.6.0';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/app.js', './js/db.js', './js/model.js', './js/services.js', './js/ui.js', './js/pdf.js', './js/render.js', './js/docx.js', './js/photo.js', './js/report.js', './js/boq.js', './js/vendor/xlsx.full.min.js', './js/vendor/jszip.min.js',
+  './js/app.js', './js/db.js', './js/model.js', './js/services.js', './js/ui.js', './js/pdf.js', './js/render.js', './js/docx.js', './js/photo.js', './js/report.js', './js/export07.js', './js/boq.js', './js/vendor/xlsx.full.min.js', './js/vendor/jszip.min.js',
   './js/vendor/pdf-lib.min.js', './js/vendor/fontkit.umd.min.js', './fonts/NotoSansTC-Regular.ttf',
   './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png',
 ];

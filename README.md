@@ -34,6 +34,16 @@
 - 案件設定新增：原契約金額、變更後契約金額、實際完工日期（不傳給廠商）
 - 輸出 PDF／Word，檔名 1151212_監造報表_工程簡稱_v1／定稿
 
+## 週報、月報（匯出給 Excel）
+- 週報、月報在既有 Excel 監造報表流程產生；App 只負責匯出資料，避免兩套計算來源
+- 監造報表清單 →「匯出給 Excel（週報月報用）」，選日期區間，產生 `1151214_監造報表資料_工程簡稱.zip`
+  - `days/民國日期.json`：`day` 區塊對應 daily_report.py 的輸入（日期、表報編號、天氣、quantities、lump_cum_pct、contractor_cum、contractor_planned_pct／actual_pct、s1～s5、s4_precheck）；`app` 區塊為 App 原始資料供核對
+  - `project.json`：工程名稱、工期、日期、展延、變更次數、契約金額（不含單價與預定進度，以 Excel 為準）
+  - `items.json`：工項（各變更版本），鍵為項次；手動工項沒有項次時以「?名稱」標示
+  - `清單.txt`：已匯出、未匯出的日子與提醒
+- 只匯出監造已同意的施工日誌；監造報表只取已簽名的最新版本
+- 一式工項：lump_cum_pct 為累計百分比，contractor_cum 換算為式數（20% → 0.2）
+
 ## 第三方程式修正
 - `js/vendor/fontkit.umd.min.js`（@pdf-lib/fontkit 1.1.1）：字型子集化時字形資料長度為奇數會在 short loca 下錯位，造成 PDF 缺字；已改為補成偶數長度（`tests/font.test.mjs` 回歸測試）
 
@@ -46,6 +56,7 @@
 - `js/docx.js` Word 輸出
 - `js/photo.js` 照片壓縮、EXIF 拍攝時間
 - `js/report.js` 監造報表（帶入、版面）
+- `js/export07.js` 匯出給 Excel 監造報表流程
 - `js/boq.js` 標單解析與換版配對
 - `js/app.js` 畫面
 - `fonts/NotoSansTC-Regular.ttf` 思源黑體（SIL OFL 1.1 開源授權）

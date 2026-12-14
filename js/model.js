@@ -1,6 +1,6 @@
 // 施工日誌：資料模型與規則（純邏輯，不碰畫面與儲存，方便測試與日後改接主機）
 export const SCHEMA_VERSION = 1;
-export const APP_VERSION = '0.5.0';
+export const APP_VERSION = '0.6.0';
 export const MAX_PHOTOS_PER_DAY = 20;
 
 export const FORMATS = {

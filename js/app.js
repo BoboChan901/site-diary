@@ -1121,6 +1121,7 @@ async function viewReports(id) {
   for (const d of days) { const r = latestOf(d); if (!r) counts.none++; else if (r.status === 'draft') counts.draft++; }
   return page('監造報表',
     h('div', { class: 'info small' }, '依附表五「公共工程監造報表」。只存在這支手機，會一起備份，不會傳給廠商。'),
+    h('div', { class: 'row gap' }, h('button', { class: 'btn', onclick: () => excelExport(c) }, '匯出給 Excel（週報月報用）')),
     h('div', { class: 'small' }, `未建立 ${counts.none} 天｜草稿 ${counts.draft} 天`),
     h('ul', { class: 'list days' }, days.map((d) => {
       const r = latestOf(d);
@@ -1133,6 +1134,29 @@ async function viewReports(id) {
         r ? statusChip(r.status === 'signed' ? 'approved' : 'draft', r.status === 'signed' ? `已簽 第${r.version}版` : (r.version > 1 ? `修改中 第${r.version}版` : '草稿'))
           : statusChip('none', '未建立'));
     })));
+}
+
+async function excelExport(c) {
+  const last = await S.lastExcelExport(c.id);
+  const today = M.localToday();
+  const defFrom = last?.to && last.to < today ? M.addDays(last.to, 1) : c.startDate;
+  const fromI = h('input', { class: 'input', type: 'date', value: defFrom, min: c.startDate, max: today });
+  const toI = h('input', { class: 'input', type: 'date', value: today, min: c.startDate, max: today });
+  const ok = await modal('匯出給 Excel', h('div', {},
+    h('p', { class: 'small' }, '產生 zip 檔，內含每天的資料（格式對應 Excel 監造報表流程），交給 Excel 產生日報、週報、月報。'),
+    h('p', { class: 'small muted' }, `只匯出監造已同意的施工日誌；單價、預定進度以 Excel 為準，不匯出。${last ? `上次匯出：${last.from}～${last.to}` : ''}`),
+    h('label', {}, '起'), fromI, h('label', {}, '迄'), toI), [
+    { label: '取消', value: false },
+    { label: '匯出', value: true, class: 'btn-primary' },
+  ]);
+  if (!ok) return;
+  try {
+    const r = await S.exportForExcel(c, fromI.value, toI.value);
+    if (!r.days) { toast(`這段期間沒有可匯出的日子（${r.excluded} 天未同意或沒有日誌）`, 'error'); return; }
+    await shareOrDownload(r.blob, r.name);
+    toast(`已匯出 ${r.days} 天${r.excluded ? `，${r.excluded} 天未匯出（見清單.txt）` : ''}`);
+    if (r.warnings.length) await modal('匯出提醒', h('ul', {}, r.warnings.slice(0, 12).map((w) => h('li', { class: 'small' }, w)), r.warnings.length > 12 ? h('li', { class: 'small' }, `…共 ${r.warnings.length} 則，詳見清單.txt`) : null), [{ label: '好', value: true }]);
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 async function viewReport(id, date, verNo) {

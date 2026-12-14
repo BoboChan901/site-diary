@@ -206,6 +206,21 @@ try {
   // ---- 沒有日誌的日子也能手動建立 ----
   // （開工前一天不在清單，這裡用清單上的第一天驗證「建立」按鈕流程已由審核產生涵蓋）
 
+  // ---- 匯出給 Excel ----
+  await sup.goto(`${URL0}#/case/${cid}/reports`); await sup.waitForSelector('.days');
+  await sup.getByRole('button', { name: '匯出給 Excel（週報月報用）' }).click();
+  const xz = await download(sup, () => modalBtn(sup, '匯出'));
+  ok(/_監造報表資料_報表測試\.zip$/.test(xz), '匯出檔名 ' + path.basename(xz));
+  const xzip = await JSZip.loadAsync(fs.readFileSync(xz));
+  const names = Object.keys(xzip.files);
+  ok(names.includes('project.json') && names.includes('items.json') && names.includes('清單.txt'), '匯出內容齊全');
+  const dayFiles = names.filter((n) => n.startsWith('days/') && n.endsWith('.json'));
+  ok(dayFiles.length === 1, `只匯出已同意的 1 天（${dayFiles.join(',')}）`);
+  const dj = JSON.parse(await xzip.file(dayFiles[0]).async('string'));
+  ok(dj.day.quantities && Object.values(dj.day.quantities)[0] === 10 && dj.day.s2.includes('垂直度'), '每日資料含數量與監造報表內容');
+  ok((await xzip.file('清單.txt').async('string')).includes('未匯出'), '清單列出未匯出的日子');
+  if (await sup.locator('.modal').count()) await modalBtn(sup, '好');
+
   // ---- 備份含監造報表 ----
   await sup.goto(`${URL0}#/settings`);
   const bk = await download(sup, () => sup.getByRole('button', { name: '產生備份檔' }).click());

@@ -3,6 +3,7 @@ import { db } from './db.js';
 import * as M from './model.js';
 import { imageSize } from './photo.js';
 import * as RP from './report.js';
+import * as X7 from './export07.js';
 
 const JSZip = globalThis.JSZip;
 
@@ -494,6 +495,26 @@ export async function reviseReport(c, date) {
     header: null, signature: null, hash: null, createdAt: now, savedAt: now };
   await db.put('reports', r);
   return r;
+}
+
+// ---------- 匯出給 Excel（週報、月報在 Excel 產生） ----------
+export async function exportForExcel(c, from, to) {
+  if (c.role !== 'supervisor') throw new Error('只有監造可以匯出');
+  if (!from || !to || from > to) throw new Error('日期區間不正確');
+  const r = X7.buildExcelExport(c, await versionsOf(c.id), await reportsOf(c.id), from, to);
+  const zip = new JSZip();
+  const j = (o) => JSON.stringify(o, null, 1);
+  zip.file('project.json', j({ project: r.project }));
+  zip.file('items.json', j({ items: r.items }));
+  for (const d of r.days) zip.file(d.file, j(d.json));
+  zip.file('清單.txt', X7.summaryText(c, from, to, r));
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/zip' });
+  await db.setMeta(`excel|${c.id}`, { from, to, at: new Date().toISOString() });
+  const name = M.safeFileName(`${M.rocDate7(to)}_監造報表資料_${c.shortName}`) + '.zip';
+  return { blob, name, days: r.days.length, excluded: r.excluded.length, warnings: r.warnings };
+}
+export async function lastExcelExport(caseId) {
+  return db.getMeta(`excel|${caseId}`, null);
 }
 
 // ---------- PIN ----------
